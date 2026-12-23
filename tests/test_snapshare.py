@@ -1011,3 +1011,39 @@ def test_graceful_db_init_failure_reports_503_instead_of_crash(tmp_path: Path, m
     assert html_res.status_code == 503
     assert b"Simulated DB connection failure" in html_res.data
 
+
+def test_postgres_init_schema_guards_supabase_roles(tmp_path: Path, monkeypatch):
+    from snapshare.config import load_config
+    from snapshare.schema import init_schema
+
+    executed_scripts: list[list[str]] = []
+
+    class FakePostgresDB:
+        backend = "postgresql"
+
+        def executescript(self, statements: list[str]) -> None:
+            executed_scripts.append(statements)
+
+        def query_one(self, sql: str, params=()):
+            if "FROM users" in sql:
+                return {"cnt": 1}
+            if "FROM studio_settings" in sql:
+                return {"cnt": 1}
+            return None
+
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    cfg = load_config(
+        {
+            "INSTANCE_DIR": str(tmp_path / "inst_pg"),
+            "MEDIA_DIR": str(tmp_path / "media_pg"),
+        }
+    )
+    assert cfg.expose_demo_login_hint is False
+
+    init_schema(FakePostgresDB(), cfg)
+    assert len(executed_scripts) == 1
+    joined = "\n".join(executed_scripts[0])
+    assert "REVOKE ALL ON TABLE public." not in joined
+    assert "pg_roles" in joined
+    assert "has_anon" in joined and "has_auth" in joined
+

@@ -254,24 +254,35 @@ def init_schema(db: Database, config: AppConfig) -> None:
     ]
     if db.backend == "postgresql":
         statements.append(
-            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS supabase_uid TEXT UNIQUE"
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS supabase_uid TEXT UNIQUE"
         )
-        for tbl in (
-            "users",
-            "studio_settings",
-            "events",
-            "photos",
-            "photo_faces",
-            "bookings",
-            "quotes",
-            "payments",
-            "team_members",
-            "enquiries",
-            "album_selections",
-            "reviews",
-        ):
-            statements.append(f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY")
-            statements.append(f"REVOKE ALL ON TABLE public.{tbl} FROM anon, authenticated")
+        statements.append(
+            """
+            DO $$
+            DECLARE
+                tbl text;
+                has_anon boolean := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon');
+                has_auth boolean := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated');
+                tbls text[] := ARRAY[
+                    'users', 'studio_settings', 'events', 'photos', 'photo_faces',
+                    'bookings', 'quotes', 'payments', 'team_members', 'enquiries',
+                    'album_selections', 'reviews'
+                ];
+            BEGIN
+                IF has_anon OR has_auth THEN
+                    FOREACH tbl IN ARRAY tbls LOOP
+                        EXECUTE 'ALTER TABLE ' || quote_ident(current_schema()) || '.' || quote_ident(tbl) || ' ENABLE ROW LEVEL SECURITY';
+                        IF has_anon THEN
+                            EXECUTE 'REVOKE ALL ON TABLE ' || quote_ident(current_schema()) || '.' || quote_ident(tbl) || ' FROM anon';
+                        END IF;
+                        IF has_auth THEN
+                            EXECUTE 'REVOKE ALL ON TABLE ' || quote_ident(current_schema()) || '.' || quote_ident(tbl) || ' FROM authenticated';
+                        END IF;
+                    END LOOP;
+                END IF;
+            END $$
+            """
+        )
     db.executescript(statements)
 
     if db.backend == "sqlite":

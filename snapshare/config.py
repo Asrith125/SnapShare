@@ -96,7 +96,12 @@ def load_config(overrides: dict | None = None) -> AppConfig:
 
     raw_db = overrides.get("DATABASE_URL", os.environ.get("DATABASE_URL", ""))
     secret_key = overrides.get("SECRET_KEY") or _resolve_secret_key(instance_dir)
-    is_render = bool(os.environ.get("RENDER", "").strip())
+    is_hosted = bool(
+        os.environ.get("RENDER", "").strip()
+        or os.environ.get("RAILWAY_ENVIRONMENT", "").strip()
+        or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+        or os.environ.get("SPACE_ID", "").strip()
+    )
 
     return AppConfig(
         base_dir=BASE_DIR,
@@ -133,7 +138,7 @@ def load_config(overrides: dict | None = None) -> AppConfig:
         sface_model_filename=os.environ.get(
             "SFACE_MODEL_FILENAME", "face_recognition_sface_2021dec.onnx"
         ),
-        expose_demo_login_hint=not is_render
+        expose_demo_login_hint=not is_hosted
         and os.environ.get("HIDE_DEMO_LOGIN_HINT", "0") != "1",
         supabase_url=str(
             overrides.get("SUPABASE_URL", os.environ.get("SUPABASE_URL", ""))
