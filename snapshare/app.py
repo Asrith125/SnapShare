@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
+from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -20,14 +22,30 @@ from snapshare.storage import LocalStorage, SupabaseStorage
 from snapshare.supabase_auth import SupabaseAuthClient
 
 
+def _compute_static_version(static_dir: Path) -> str:
+    """Build a short fingerprint from CSS/JS assets for cache-busting."""
+    h = hashlib.sha256()
+    for folder in ("css", "js"):
+        target = static_dir / folder
+        if target.exists():
+            for p in sorted(target.iterdir()):
+                if p.is_file():
+                    stat = p.stat()
+                    h.update(f"{p.name}:{stat.st_mtime_ns}:{stat.st_size};".encode())
+    return h.hexdigest()[:10]
+
+
 def create_app(config_overrides: dict | None = None) -> Flask:
     """Create and configure a SnapShare AI Flask application instance."""
     config: AppConfig = load_config(config_overrides)
 
+    static_dir = config.base_dir / "static"
+    asset_version = _compute_static_version(static_dir)
+
     app = Flask(
         __name__,
         template_folder=str(config.base_dir / "templates"),
-        static_folder=str(config.base_dir / "static"),
+        static_folder=str(static_dir),
     )
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)  # type: ignore[method-assign]
     app.secret_key = config.secret_key
@@ -133,6 +151,7 @@ def create_app(config_overrides: dict | None = None) -> Flask:
                 },
                 "current_user": None,
                 "supabase_auth_enabled": config.supabase_auth_enabled,
+                "asset_version": asset_version,
             }
         try:
             studio = get_studio_settings(db)
@@ -152,6 +171,7 @@ def create_app(config_overrides: dict | None = None) -> Flask:
             "studio": studio,
             "current_user": user,
             "supabase_auth_enabled": config.supabase_auth_enabled,
+            "asset_version": asset_version,
         }
 
     @app.errorhandler(404)

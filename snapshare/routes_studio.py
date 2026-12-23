@@ -90,11 +90,24 @@ def index():
         LIMIT 6
         """
     )
+    stats_row = db.query_one(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM events WHERE status = 'open') AS live_events,
+            (SELECT COUNT(*) FROM photos WHERE status = 'published') AS total_photos,
+            (SELECT COALESCE(SUM(face_count), 0) FROM photos WHERE status = 'published') AS total_faces
+        """
+    ) or {"live_events": 0, "total_photos": 0, "total_faces": 0}
     return render_template(
         "index.html",
         studio=settings,
         user=user,
         portfolio_photos=portfolio_photos,
+        studio_stats={
+            "live_events": int(stats_row["live_events"] or 0),
+            "total_photos": int(stats_row["total_photos"] or 0),
+            "total_faces": int(stats_row["total_faces"] or 0),
+        },
         face_status=face_engine.status(),
     )
 
@@ -851,6 +864,48 @@ def api_update_photo(photo_id: int):
     updated = db.query_one("SELECT * FROM photos WHERE id = ?", (photo_id,))
     assert updated is not None
     return jsonify({"photo": serialize_photo(updated, studio_mode=True)})
+
+
+@studio_bp.post("/api/events/<int:event_id>/photos/bulk")
+@login_required
+def api_bulk_event_photos(event_id: int):
+    db, _, _, storage = _get_deps()
+    event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
+    if not event:
+        return jsonify({"error": "Event not found."}), 404
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get("action") or "").strip().lower()
+    raw_ids = payload.get("photo_ids") or []
+    clean_ids = sorted({int(pid) for pid in raw_ids if str(pid).isdigit()})
+    if not clean_ids:
+        return jsonify({"error": "Select at least one photo."}), 400
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    params: list = [event_id, *clean_ids]
+
+    if action in ("portfolio_add", "portfolio_remove"):
+        val = 1 if action == "portfolio_add" else 0
+        db.execute(
+            f"UPDATE photos SET in_portfolio = ? WHERE event_id = ? AND id IN ({placeholders})",
+            [val, *params],
+        )
+        return jsonify({"updated": len(clean_ids), "action": action})
+
+    if action == "delete":
+        photos = db.query_all(
+            f"SELECT * FROM photos WHERE event_id = ? AND id IN ({placeholders})",
+            params,
+        )
+        for p in photos:
+            delete_photo_files(p, storage)
+        db.execute(
+            f"DELETE FROM photos WHERE event_id = ? AND id IN ({placeholders})",
+            params,
+        )
+        return jsonify({"deleted": len(photos), "action": action})
+
+    return jsonify({"error": "Unsupported bulk photo action."}), 400
 
 
 @studio_bp.delete("/api/photos/<int:photo_id>")

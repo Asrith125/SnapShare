@@ -4,7 +4,14 @@
 <section class="hero-band">
   <div class="container hero-grid">
     <div>
-      <div class="eyebrow">Event Photography Workspace</div>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.55rem;">
+        <span class="eyebrow">Event Photography Workspace</span>
+        {% if studio_stats and studio_stats.live_events > 0 %}
+          <span class="badge badge-ok" style="background:rgba(30,169,113,0.18); color:#9ef0ca; border-color:rgba(158,240,202,0.35);">
+            <span class="dot-live"></span> {{ studio_stats.live_events }} Live Event{{ '' if studio_stats.live_events == 1 else 's' }}
+          </span>
+        {% endif %}
+      </div>
       <h1 class="hero-title">Live event galleries from camera folder to guest phone.</h1>
       <p class="hero-sub">
         {{ studio.tagline or "Send JPGs automatically from a tethered laptop folder into a shared event gallery, share a QR code, and let guests find their photos with a selfie." }}
@@ -18,13 +25,30 @@
         {% endif %}
         <a class="btn btn-ghost-light" href="{{ url_for('studio.public_portfolio') }}">View Studio Portfolio</a>
       </div>
+
+      {% if studio_stats and studio_stats.total_photos > 0 %}
+      <div class="hero-metrics">
+        <div>
+          <strong>{{ studio_stats.total_photos }}</strong>
+          <span>Published frames</span>
+        </div>
+        <div>
+          <strong>{{ studio_stats.total_faces }}</strong>
+          <span>Indexed faces</span>
+        </div>
+        <div>
+          <strong>{% if face_status.available %}AI Ready{% else %}Standard{% endif %}</strong>
+          <span>Selfie matching</span>
+        </div>
+      </div>
+      {% endif %}
     </div>
 
-    <div class="card" style="color:var(--ink); background:var(--paper-alt);">
+    <div class="card hero-access-card" style="color:var(--ink); background:var(--paper-alt);">
       <div class="eyebrow">Guest Access</div>
-      <h2 style="margin:0.25rem 0 0.4rem; font-size:1.25rem;">Open an event gallery</h2>
+      <h2 style="margin:0.25rem 0 0.4rem; font-size:1.3rem;">Open an event gallery</h2>
       <p class="muted" style="margin-top:0; font-size:0.9rem;">
-        Scan an event QR code or enter your event link code below to browse live photos, download selections, or search with a selfie.
+        Scan an event QR code or paste your event link / guest code below to browse live photos, save favorites, or search with a selfie.
       </p>
       <form id="guest-jump-form" style="display:flex; gap:0.5rem; margin-top:0.9rem;">
         <input class="input" id="guest-token-input" placeholder="Paste event link or guest code" required>
@@ -33,12 +57,12 @@
       <div style="margin-top:1.15rem; padding-top:0.95rem; border-top:1px solid var(--border); display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; font-size:0.84rem;">
         <div>
           <strong>For photographers</strong>
-          <div class="muted">Watch camera JPG folders, generate QRs, and prepare owner archives.</div>
+          <div class="muted">Watch tethered JPG folders, generate printable QRs, and prepare ZIP archives.</div>
         </div>
         <div>
           <strong>For guests</strong>
           <div class="muted">
-            Live phone gallery{% if face_status.available %} with AI selfie search{% endif %}.
+            Instant mobile gallery{% if face_status.available %} with AI selfie discovery{% endif %}.
           </div>
         </div>
       </div>

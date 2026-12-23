@@ -21,9 +21,17 @@
   <div class="studio-layout">
     <!-- Sidebar: Events -->
     <aside class="card">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem;">
         <strong>Events</strong>
-        <span class="muted" style="font-size:0.8rem;">Select to manage</span>
+        <span id="studio-event-count-badge" class="badge">0</span>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:0.5rem; margin-bottom:0.75rem;">
+        <input id="studio-event-search" class="input" type="search" placeholder="Search events, client, venue..." style="padding:0.42rem 0.65rem; font-size:0.84rem;">
+        <div id="studio-event-filter-chips" class="chip-group">
+          <button type="button" class="chip active" data-ev-filter="all">All</button>
+          <button type="button" class="chip" data-ev-filter="open">Live</button>
+          <button type="button" class="chip" data-ev-filter="closed">Closed</button>
+        </div>
       </div>
       <div id="studio-event-list" class="event-list"></div>
     </aside>
@@ -50,6 +58,7 @@
               <div id="ev-subtitle" class="muted" style="font-size:0.88rem; margin-top:0.25rem;"></div>
             </div>
             <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+              <button type="button" id="btn-edit-event-open" class="btn btn-outline btn-sm">Edit Details</button>
               <button type="button" id="btn-close-event" class="btn btn-outline btn-sm">Close Event &amp; Prepare Archive</button>
               <button type="button" id="btn-reopen-event" class="btn btn-accent btn-sm" style="display:none;">Reopen Event</button>
               <button type="button" id="btn-delete-event" class="btn btn-danger btn-sm">Delete Event</button>
@@ -133,6 +142,9 @@
                 <input id="manual-jpeg-input" type="file" accept=".jpg,.jpeg,image/jpeg" multiple style="display:none;">
               </div>
               <div id="manual-upload-status" class="muted" style="font-size:0.8rem; margin-top:0.5rem;"></div>
+              <div id="manual-upload-progress-wrap" class="progress-track" style="display:none;">
+                <div id="manual-upload-progress-fill" class="progress-fill"></div>
+              </div>
             </div>
 
             <div class="card">
@@ -144,6 +156,7 @@
                 <img id="event-qr-img" src="" alt="Event Guest QR Code">
                 <div style="display:flex; gap:0.45rem; flex-wrap:wrap; justify-content:center;">
                   <a id="btn-download-qr" class="btn btn-primary btn-sm" href="#">Download QR PNG</a>
+                  <button type="button" id="btn-open-qr-poster" class="btn btn-outline btn-sm">Print QR Poster</button>
                   <a id="btn-open-guest" class="btn btn-outline btn-sm" href="#" target="_blank" rel="noopener">Open Gallery</a>
                 </div>
               </div>
@@ -175,15 +188,37 @@
 
         <!-- Gallery Photos -->
         <div class="card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; margin-bottom:0.9rem; flex-wrap:wrap;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; margin-bottom:0.8rem; flex-wrap:wrap;">
             <div>
               <div class="eyebrow">Event Photos</div>
               <strong style="font-size:1.05rem;">Published gallery &amp; portfolio picks</strong>
             </div>
-            {% if face_status.available %}
-              <button type="button" id="btn-reindex-faces" class="btn btn-outline btn-sm">Re-index Faces</button>
-            {% endif %}
+            <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+              {% if face_status.available %}
+                <button type="button" id="btn-reindex-faces" class="btn btn-outline btn-sm">Re-index Faces</button>
+              {% endif %}
+            </div>
           </div>
+
+          <div class="toolbar-row">
+            <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; flex:1;">
+              <input id="studio-photo-search" class="input" type="search" placeholder="Filter by filename or folder..." style="max-width:240px; padding:0.38rem 0.65rem; font-size:0.84rem;">
+              <div id="studio-photo-filter-chips" class="chip-group">
+                <button type="button" class="chip active" data-photo-filter="all">All</button>
+                <button type="button" class="chip" data-photo-filter="portfolio">Portfolio</button>
+                <button type="button" class="chip" data-photo-filter="faces">With Faces</button>
+                <button type="button" class="chip" data-photo-filter="no_faces">0 Faces</button>
+              </div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+              <button type="button" id="btn-studio-select-all" class="btn btn-outline btn-sm">Select Filtered</button>
+              <button type="button" id="btn-studio-bulk-star" class="btn btn-accent btn-sm" style="display:none;">★ Add to Portfolio</button>
+              <button type="button" id="btn-studio-bulk-unstar" class="btn btn-outline btn-sm" style="display:none;">☆ Remove Portfolio</button>
+              <button type="button" id="btn-studio-bulk-delete" class="btn btn-danger btn-sm" style="display:none;">Delete Selected</button>
+              <button type="button" id="btn-studio-clear-sel" class="btn btn-outline btn-sm" style="display:none;">Clear</button>
+            </div>
+          </div>
+
           <div id="studio-photo-grid" class="photo-grid"></div>
         </div>
       </div>
@@ -246,14 +281,91 @@
   </div>
 </div>
 
+<!-- Edit Event Modal -->
+<div id="edit-event-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+      <h2 style="margin:0;">Edit Event Details</h2>
+      <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('edit-event-modal').classList.remove('open')">Close</button>
+    </div>
+    <form id="edit-event-form" class="form-grid">
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Event title *</label>
+        <input class="input" name="title" required>
+      </div>
+      <div class="field">
+        <label>Event type</label>
+        <select class="select" name="event_type">
+          <option>Wedding</option>
+          <option>Reception</option>
+          <option>Corporate</option>
+          <option>Birthday</option>
+          <option>Portrait Session</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Event date</label>
+        <input class="input" name="event_date" type="date">
+      </div>
+      <div class="field">
+        <label>Venue</label>
+        <input class="input" name="venue">
+      </div>
+      <div class="field">
+        <label>Client name</label>
+        <input class="input" name="client_name">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Client email</label>
+        <input class="input" name="client_email" type="email">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Notes</label>
+        <textarea class="textarea" name="notes" rows="2"></textarea>
+      </div>
+      <div style="grid-column:1 / -1; display:flex; justify-content:flex-end; gap:0.5rem;">
+        <button type="submit" class="btn btn-primary">Save Changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Printable QR Poster Modal -->
+<div id="qr-poster-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal-card" style="width:min(540px, 96vw);">
+    <div class="qr-poster-actions" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.85rem;">
+      <strong>Event QR Table Card</strong>
+      <div style="display:flex; gap:0.45rem;">
+        <button type="button" id="btn-print-qr-poster" class="btn btn-primary btn-sm">Print / Save PDF</button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('qr-poster-modal').classList.remove('open')">Close</button>
+      </div>
+    </div>
+    <div class="qr-poster-sheet">
+      <div class="eyebrow">{{ studio.studio_name }}</div>
+      <h2 id="poster-event-title" class="page-title" style="font-size:1.75rem; margin-top:0.25rem;"></h2>
+      <div id="poster-event-meta" class="muted" style="font-size:0.9rem; margin-top:0.25rem;"></div>
+      <img id="poster-qr-img" src="" alt="Printable Event QR Code">
+      <div style="font-weight:700; font-size:1rem; color:var(--ink);">Scan to view live event photos</div>
+      <p class="muted" style="font-size:0.86rem; margin:0.25rem auto 0.65rem; max-width:34ch;">
+        Take a quick selfie inside the gallery to instantly filter photos you appear in.
+      </p>
+      <div id="poster-guest-url" style="font-size:0.76rem; color:var(--ink-muted); word-break:break-all;"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Studio Lightbox -->
 <div id="studio-lightbox" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
   <div class="lightbox-card">
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem;">
-      <strong id="studio-lb-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></strong>
-      <div style="display:flex; gap:0.45rem;">
-        <button type="button" id="studio-lb-prev" class="btn btn-ghost-light btn-sm">Prev</button>
-        <button type="button" id="studio-lb-next" class="btn btn-ghost-light btn-sm">Next</button>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+      <div style="min-width:0;">
+        <strong id="studio-lb-title" style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></strong>
+        <span id="studio-lb-meta" style="font-size:0.76rem; color:rgba(247,242,232,0.72);"></span>
+      </div>
+      <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+        <button type="button" id="studio-lb-prev" class="btn btn-ghost-light btn-sm">← Prev</button>
+        <button type="button" id="studio-lb-next" class="btn btn-ghost-light btn-sm">Next →</button>
+        <button type="button" id="studio-lb-portfolio" class="btn btn-ghost-light btn-sm">☆ Portfolio</button>
         <a id="studio-lb-download" class="btn btn-accent btn-sm" href="#" download>Original</a>
         <button type="button" class="btn btn-ghost-light btn-sm" onclick="document.getElementById('studio-lightbox').classList.remove('open')">Close</button>
       </div>
@@ -272,6 +384,6 @@
     activeEventId: {{ active_event_id | tojson }}
   };
 </script>
-<script src="{{ url_for('static', filename='js/folder_sync.js') }}"></script>
-<script src="{{ url_for('static', filename='js/studio.js') }}"></script>
+<script src="{{ url_for('static', filename='js/folder_sync.js') }}?v={{ asset_version }}"></script>
+<script src="{{ url_for('static', filename='js/studio.js') }}?v={{ asset_version }}"></script>
 {% endblock %}

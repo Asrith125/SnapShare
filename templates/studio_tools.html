@@ -294,7 +294,7 @@
             <li>Test the camera folder sync, subfolder detection, and upload settling on your laptop.</li>
             <li>Scan the event QR code on a real guest phone browser.</li>
             <li>Verify selected downloads, Download All ZIP, and AI selfie matches with consenting participants.</li>
-            <li>On hosted deployments (e.g. Render), ensure <code>MEDIA_DIR</code> points to a persistent disk and keep camera originals backed up.</li>
+            <li>On cloud deployments, ensure <code>MEDIA_DIR</code> uses a persistent volume or object storage and keep camera originals backed up.</li>
           </ul>
         </div>
       </div>
@@ -340,5 +340,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/studio_tools.js') }}"></script>
+<script src="{{ url_for('static', filename='js/studio_tools.js') }}?v={{ asset_version }}"></script>
 {% endblock %}

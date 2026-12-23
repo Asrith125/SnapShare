@@ -8,7 +8,13 @@
   let events = boot.events || [];
   let activeEventId = boot.activeEventId || (events[0] ? events[0].id : null);
   let activePhotos = [];
+  let lightboxList = [];
   let lightboxIndex = 0;
+  let eventFilter = "all";
+  let eventSearch = "";
+  let photoFilter = "all";
+  let photoSearch = "";
+  let selectedPhotoIds = new Set();
 
   const el = (id) => document.getElementById(id);
 
@@ -35,15 +41,36 @@
     return events.find((e) => Number(e.id) === Number(activeEventId)) || null;
   }
 
+  function filteredEvents() {
+    const q = eventSearch.trim().toLowerCase();
+    return events.filter((ev) => {
+      if (eventFilter !== "all" && ev.status !== eventFilter) return false;
+      if (!q) return true;
+      const hay = [ev.title, ev.event_type, ev.venue, ev.client_name]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
   function renderEventList() {
     const container = el("studio-event-list");
+    const countBadge = el("studio-event-count-badge");
+    if (countBadge) countBadge.textContent = String(events.length);
     if (!container) return;
     if (!events.length) {
       container.innerHTML =
         '<div class="muted" style="font-size:0.86rem;">No events yet. Create your first event to start syncing photos.</div>';
       return;
     }
-    container.innerHTML = events
+    const visible = filteredEvents();
+    if (!visible.length) {
+      container.innerHTML =
+        '<div class="muted" style="font-size:0.84rem;">No events match the current filter.</div>';
+      return;
+    }
+    container.innerHTML = visible
       .map((ev) => {
         const isActive = Number(ev.id) === Number(activeEventId);
         const statusClass = ev.status === "open" ? "badge-ok" : "badge-warn";
@@ -195,8 +222,38 @@
         : "Event is open. Close the event to expire guest access and prepare the owner archive.";
   }
 
+  function filteredPhotos() {
+    const q = photoSearch.trim().toLowerCase();
+    return activePhotos.filter((p) => {
+      if (photoFilter === "portfolio" && !p.in_portfolio) return false;
+      if (photoFilter === "faces" && (!p.face_indexed || Number(p.face_count) <= 0)) return false;
+      if (photoFilter === "no_faces" && Number(p.face_count) > 0) return false;
+      if (!q) return true;
+      return (p.relative_path || p.original_filename || "").toLowerCase().includes(q);
+    });
+  }
+
+  function updateBulkActionButtons() {
+    const hasSel = selectedPhotoIds.size > 0;
+    const toggleIds = [
+      "btn-studio-bulk-star",
+      "btn-studio-bulk-unstar",
+      "btn-studio-bulk-delete",
+      "btn-studio-clear-sel",
+    ];
+    for (const id of toggleIds) {
+      const node = el(id);
+      if (node) node.style.display = hasSel ? "inline-flex" : "none";
+    }
+    const delBtn = el("btn-studio-bulk-delete");
+    if (delBtn && hasSel) {
+      delBtn.textContent = `Delete (${selectedPhotoIds.size})`;
+    }
+  }
+
   function renderPhotoGrid() {
     const grid = el("studio-photo-grid");
+    updateBulkActionButtons();
     if (!grid) return;
     if (!activePhotos.length) {
       grid.innerHTML =
@@ -204,15 +261,26 @@
       return;
     }
 
-    grid.innerHTML = activePhotos
+    const list = filteredPhotos();
+    if (!list.length) {
+      grid.innerHTML =
+        '<div class="card" style="grid-column:1/-1;"><p class="muted" style="margin:0;">No photos match the current search or filter.</p></div>';
+      return;
+    }
+
+    grid.innerHTML = list
       .map((p, idx) => {
         const starText = p.in_portfolio ? "★ In Portfolio" : "☆ Portfolio";
         const starCls = p.in_portfolio ? "btn-accent" : "btn-outline";
         const faceBadge = p.face_indexed
           ? `<span class="badge">${p.face_count} face${p.face_count === 1 ? "" : "s"}</span>`
           : '<span class="badge">No face index</span>';
+        const isSel = selectedPhotoIds.has(p.id);
         return `
-          <div class="photo-card">
+          <div class="photo-card ${isSel ? "selected" : ""}">
+            <button type="button" class="photo-select-pill ${isSel ? "active" : ""}" data-studio-sel-id="${p.id}">
+              ${isSel ? "✓ Selected" : "Select"}
+            </button>
             <div class="photo-thumb-wrap" data-lb-idx="${idx}">
               <img src="${p.thumb_url}" alt="${escapeHtml(p.original_filename)}" loading="lazy">
             </div>
@@ -233,25 +301,24 @@
       })
       .join("");
 
+    grid.querySelectorAll("[data-studio-sel-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pid = Number(btn.dataset.studioSelId);
+        if (selectedPhotoIds.has(pid)) selectedPhotoIds.delete(pid);
+        else selectedPhotoIds.add(pid);
+        renderPhotoGrid();
+      });
+    });
+
     grid.querySelectorAll("[data-lb-idx]").forEach((node) => {
-      node.addEventListener("click", () => openLightbox(Number(node.dataset.lbIdx)));
+      node.addEventListener("click", () => openLightbox(Number(node.dataset.lbIdx), list));
     });
     grid.querySelectorAll("[data-portfolio-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pid = Number(btn.dataset.portfolioId);
         const nextVal = btn.dataset.inPortfolio !== "1";
-        const res = await fetch("/api/photos/" + pid, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ in_portfolio: nextVal }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const target = activePhotos.find((x) => x.id === pid);
-          if (target) target.in_portfolio = data.photo.in_portfolio;
-          renderPhotoGrid();
-          window.SnapToast(nextVal ? "Added to Studio Portfolio" : "Removed from Portfolio");
-        }
+        await togglePortfolioState(pid, nextVal);
       });
     });
     grid.querySelectorAll("[data-delete-id]").forEach((btn) => {
@@ -260,6 +327,7 @@
         const pid = Number(btn.dataset.deleteId);
         const res = await fetch("/api/photos/" + pid, { method: "DELETE" });
         if (res.ok) {
+          selectedPhotoIds.delete(pid);
           activePhotos = activePhotos.filter((x) => x.id !== pid);
           renderPhotoGrid();
           await refreshEventsList();
@@ -269,13 +337,46 @@
     });
   }
 
-  function openLightbox(idx) {
-    if (!activePhotos.length) return;
-    lightboxIndex = (idx + activePhotos.length) % activePhotos.length;
-    const p = activePhotos[lightboxIndex];
+  async function togglePortfolioState(pid, nextVal) {
+    const res = await fetch("/api/photos/" + pid, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ in_portfolio: nextVal }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const target = activePhotos.find((x) => x.id === pid);
+      if (target) target.in_portfolio = data.photo.in_portfolio;
+      renderPhotoGrid();
+      syncLightboxPortfolioBtn();
+      window.SnapToast(nextVal ? "Added to Studio Portfolio" : "Removed from Portfolio");
+    }
+  }
+
+  function syncLightboxPortfolioBtn() {
+    const btn = el("studio-lb-portfolio");
+    const p = lightboxList[lightboxIndex];
+    if (!btn || !p) return;
+    btn.textContent = p.in_portfolio ? "★ In Portfolio" : "☆ Portfolio";
+    btn.className = "btn btn-sm " + (p.in_portfolio ? "btn-accent" : "btn-ghost-light");
+  }
+
+  function openLightbox(idx, sourceList) {
+    lightboxList = sourceList || filteredPhotos();
+    if (!lightboxList.length) return;
+    lightboxIndex = (idx + lightboxList.length) % lightboxList.length;
+    const p = lightboxList[lightboxIndex];
     el("studio-lb-img").src = p.preview_url;
-    el("studio-lb-title").textContent = p.relative_path + " (" + p.width + "×" + p.height + ")";
+    el("studio-lb-title").textContent = p.relative_path;
+    const metaEl = el("studio-lb-meta");
+    if (metaEl) {
+      const mb = (Number(p.file_size || 0) / (1024 * 1024)).toFixed(2);
+      metaEl.textContent =
+        `${lightboxIndex + 1} of ${lightboxList.length} • ${p.width}×${p.height} • ${mb} MB • ${p.face_count} face(s)` +
+        (p.captured_at ? ` • ${p.captured_at}` : "");
+    }
     el("studio-lb-download").href = p.original_url;
+    syncLightboxPortfolioBtn();
     el("studio-lightbox").classList.add("open");
   }
 
@@ -320,10 +421,38 @@
 
   async function selectEvent(eventId) {
     activeEventId = eventId;
+    selectedPhotoIds.clear();
     const url = new URL(window.location.href);
     url.searchParams.set("event", String(eventId));
     window.history.replaceState({}, "", url.toString());
     await loadEventDetail(eventId, false);
+  }
+
+  async function runBulkPhotoAction(action) {
+    if (!activeEventId || !selectedPhotoIds.size) return;
+    const ids = Array.from(selectedPhotoIds);
+    if (action === "delete" && !confirm(`Permanently delete ${ids.length} selected photo(s)?`)) {
+      return;
+    }
+    const res = await fetch("/api/events/" + activeEventId + "/photos/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, photo_ids: ids }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      window.SnapToast(data.error || "Bulk photo action failed.", true);
+      return;
+    }
+    if (action === "delete") {
+      selectedPhotoIds.clear();
+      window.SnapToast(`Deleted ${data.deleted || ids.length} photo(s).`);
+    } else if (action === "portfolio_add") {
+      window.SnapToast(`Added ${ids.length} photo(s) to Studio Portfolio.`);
+    } else {
+      window.SnapToast(`Removed ${ids.length} photo(s) from Portfolio.`);
+    }
+    await loadEventDetail(activeEventId, true);
   }
 
   async function uploadManualFiles(fileList) {
@@ -334,23 +463,54 @@
       return;
     }
     const statusEl = el("manual-upload-status");
-    statusEl.textContent = "Uploading " + jpgs.length + " JPEG file(s)...";
+    const progWrap = el("manual-upload-progress-wrap");
+    const progFill = el("manual-upload-progress-fill");
+    if (progWrap) progWrap.style.display = "block";
+    if (progFill) progFill.style.width = "0%";
+
     let okCount = 0;
     let errCount = 0;
-    for (const file of jpgs) {
-      const fd = new FormData();
-      fd.append("file", file, file.name);
-      fd.append("relative_path", file.name);
-      fd.append("source", "manual_import");
-      const res = await fetch("/api/events/" + activeEventId + "/photos", {
-        method: "POST",
-        body: fd,
-      });
-      if (res.ok) okCount += 1;
-      else errCount += 1;
+    let doneCount = 0;
+    const total = jpgs.length;
+    const concurrency = Math.min(3, total);
+    let cursor = 0;
+
+    if (statusEl) statusEl.textContent = `Uploading 0 of ${total} JPEG files...`;
+
+    async function worker() {
+      while (cursor < total) {
+        const file = jpgs[cursor++];
+        const fd = new FormData();
+        fd.append("file", file, file.name);
+        fd.append("relative_path", file.name);
+        fd.append("source", "manual_import");
+        try {
+          const res = await fetch("/api/events/" + activeEventId + "/photos", {
+            method: "POST",
+            body: fd,
+          });
+          if (res.ok) okCount += 1;
+          else errCount += 1;
+        } catch (_) {
+          errCount += 1;
+        }
+        doneCount += 1;
+        const pct = Math.round((doneCount / total) * 100);
+        if (progFill) progFill.style.width = pct + "%";
+        if (statusEl) {
+          statusEl.textContent = `Uploading ${doneCount} of ${total} (${pct}%)...`;
+        }
+      }
     }
-    statusEl.textContent =
-      "Imported " + okCount + " photo(s)" + (errCount ? ", " + errCount + " failed" : "") + ".";
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (statusEl) {
+      statusEl.textContent =
+        "Imported " + okCount + " photo(s)" + (errCount ? ", " + errCount + " failed" : "") + ".";
+    }
+    setTimeout(() => {
+      if (progWrap) progWrap.style.display = "none";
+    }, 1200);
     await loadEventDetail(activeEventId, true);
     window.SnapToast("Imported " + okCount + " photo(s)");
   }
@@ -527,8 +687,104 @@
     copyText(el("archive-link-input"), "Owner archive link copied.");
   });
 
-  el("studio-lb-prev")?.addEventListener("click", () => openLightbox(lightboxIndex - 1));
-  el("studio-lb-next")?.addEventListener("click", () => openLightbox(lightboxIndex + 1));
+  el("studio-lb-prev")?.addEventListener("click", () => openLightbox(lightboxIndex - 1, lightboxList));
+  el("studio-lb-next")?.addEventListener("click", () => openLightbox(lightboxIndex + 1, lightboxList));
+  el("studio-lb-portfolio")?.addEventListener("click", () => {
+    const p = lightboxList[lightboxIndex];
+    if (p) togglePortfolioState(p.id, !p.in_portfolio);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const lb = el("studio-lightbox");
+    if (!lb || !lb.classList.contains("open")) return;
+    if (e.key === "ArrowLeft") openLightbox(lightboxIndex - 1, lightboxList);
+    else if (e.key === "ArrowRight") openLightbox(lightboxIndex + 1, lightboxList);
+  });
+
+  // Sidebar & Photo Filtering
+  el("studio-event-search")?.addEventListener("input", (e) => {
+    eventSearch = e.target.value || "";
+    renderEventList();
+  });
+  document.querySelectorAll("[data-ev-filter]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("[data-ev-filter]").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      eventFilter = chip.dataset.evFilter || "all";
+      renderEventList();
+    });
+  });
+
+  el("studio-photo-search")?.addEventListener("input", (e) => {
+    photoSearch = e.target.value || "";
+    renderPhotoGrid();
+  });
+  document.querySelectorAll("[data-photo-filter]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("[data-photo-filter]").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      photoFilter = chip.dataset.photoFilter || "all";
+      renderPhotoGrid();
+    });
+  });
+
+  el("btn-studio-select-all")?.addEventListener("click", () => {
+    for (const p of filteredPhotos()) selectedPhotoIds.add(p.id);
+    renderPhotoGrid();
+  });
+  el("btn-studio-clear-sel")?.addEventListener("click", () => {
+    selectedPhotoIds.clear();
+    renderPhotoGrid();
+  });
+  el("btn-studio-bulk-star")?.addEventListener("click", () => runBulkPhotoAction("portfolio_add"));
+  el("btn-studio-bulk-unstar")?.addEventListener("click", () => runBulkPhotoAction("portfolio_remove"));
+  el("btn-studio-bulk-delete")?.addEventListener("click", () => runBulkPhotoAction("delete"));
+
+  // Edit Event Modal
+  el("btn-edit-event-open")?.addEventListener("click", () => {
+    const ev = getActiveEvent();
+    const form = el("edit-event-form");
+    if (!ev || !form) return;
+    form.title.value = ev.title || "";
+    form.event_type.value = ev.event_type || "Wedding";
+    form.event_date.value = ev.event_date || "";
+    form.venue.value = ev.venue || "";
+    form.client_name.value = ev.client_name || "";
+    form.client_email.value = ev.client_email || "";
+    form.notes.value = ev.notes || "";
+    el("edit-event-modal").classList.add("open");
+  });
+
+  el("edit-event-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeEventId) return;
+    const payload = Object.fromEntries(new FormData(e.target).entries());
+    const res = await fetch("/api/events/" + activeEventId, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      window.SnapToast(data.error || "Could not update event details.", true);
+      return;
+    }
+    el("edit-event-modal").classList.remove("open");
+    await loadEventDetail(activeEventId, true);
+    window.SnapToast("Event details updated.");
+  });
+
+  // Printable QR Poster Modal
+  el("btn-open-qr-poster")?.addEventListener("click", () => {
+    const ev = getActiveEvent();
+    if (!ev) return;
+    el("poster-event-title").textContent = ev.title;
+    el("poster-event-meta").textContent = [ev.event_type, ev.event_date, ev.venue].filter(Boolean).join(" • ");
+    el("poster-qr-img").src = ev.qr_url + "?t=" + Date.now();
+    el("poster-guest-url").textContent = ev.guest_url;
+    el("qr-poster-modal").classList.add("open");
+  });
+  el("btn-print-qr-poster")?.addEventListener("click", () => window.print());
 
   // Initial load
   if (!syncEngine.supportsDirectoryPicker()) {

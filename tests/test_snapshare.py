@@ -1047,3 +1047,86 @@ def test_postgres_init_schema_guards_supabase_roles(tmp_path: Path, monkeypatch)
     assert "pg_roles" in joined
     assert "has_anon" in joined and "has_auth" in joined
 
+
+def test_bulk_photo_actions_and_upgraded_ui_templates(tmp_path: Path):
+    import snapshare.app as app_mod
+
+    app = app_mod.create_app(
+        {
+            "INSTANCE_DIR": tmp_path / "inst_bulk",
+            "MEDIA_DIR": tmp_path / "media_bulk",
+            "FACE_MODELS_DIR": tmp_path / "no_models",
+        }
+    )
+    c = app.test_client()
+    assert c.post("/api/events/1/photos/bulk", json={"action": "portfolio_add", "photo_ids": [1]}).status_code == 401
+
+    login_res = c.post(
+        "/login",
+        data={"email": "studio@snapshare.local", "password": "snapshare-studio"},
+        follow_redirects=False,
+    )
+    assert login_res.status_code in (302, 200)
+
+    ev_res = c.post("/api/events", json={"title": "Rohan Reception"})
+    assert ev_res.status_code == 201
+    ev = ev_res.get_json()["event"]
+
+    # Upload 2 distinct JPEGs
+    from PIL import Image
+
+    buf1 = io.BytesIO()
+    Image.new("RGB", (64, 64), (180, 90, 40)).save(buf1, format="JPEG")
+    buf2 = io.BytesIO()
+    Image.new("RGB", (64, 64), (40, 110, 160)).save(buf2, format="JPEG")
+
+    up1 = c.post(
+        f"/api/events/{ev['id']}/photos",
+        data={"file": (io.BytesIO(buf1.getvalue()), "shot1.jpg")},
+        content_type="multipart/form-data",
+    )
+    up2 = c.post(
+        f"/api/events/{ev['id']}/photos",
+        data={"file": (io.BytesIO(buf2.getvalue()), "shot2.jpg")},
+        content_type="multipart/form-data",
+    )
+    p1 = up1.get_json()["photo"]["id"]
+    p2 = up2.get_json()["photo"]["id"]
+
+    # Star both in bulk
+    star_res = c.post(
+        f"/api/events/{ev['id']}/photos/bulk",
+        json={"action": "portfolio_add", "photo_ids": [p1, p2]},
+    )
+    assert star_res.status_code == 200
+    assert star_res.get_json()["updated"] == 2
+
+    ev_detail = c.get(f"/api/events/{ev['id']}").get_json()
+    assert all(p["in_portfolio"] is True for p in ev_detail["photos"])
+
+    # Verify UI hooks & cache-busted assets render
+    home_html = c.get("/").get_data(as_text=True)
+    assert "snapshare.css?v=" in home_html
+    studio_html = c.get("/studio").get_data(as_text=True)
+    assert "btn-open-qr-poster" in studio_html
+    assert "edit-event-modal" in studio_html
+    gallery_html = c.get(ev["guest_path"]).get_data(as_text=True)
+    assert "gallery-search-input" in gallery_html
+    assert "btn-share-gallery" in gallery_html
+
+    # Delete first photo in bulk & verify invalid action rejection
+    bad_res = c.post(
+        f"/api/events/{ev['id']}/photos/bulk",
+        json={"action": "invalid_op", "photo_ids": [p2]},
+    )
+    assert bad_res.status_code == 400
+
+    del_res = c.post(
+        f"/api/events/{ev['id']}/photos/bulk",
+        json={"action": "delete", "photo_ids": [p1]},
+    )
+    assert del_res.status_code == 200
+    assert del_res.get_json()["deleted"] == 1
+    remaining = c.get(f"/api/events/{ev['id']}").get_json()["photos"]
+    assert [p["id"] for p in remaining] == [p2]
+

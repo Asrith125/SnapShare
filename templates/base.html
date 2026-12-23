@@ -4,7 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ studio.studio_name }} — SnapShare AI{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/snapshare.css') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/snapshare.css') }}?v={{ asset_version }}">
   <style>
     :root {
       --brand-primary: {{ studio.primary_color or '#18312A' }};
@@ -66,6 +69,17 @@
       stack.appendChild(el);
       setTimeout(() => { el.remove(); }, 4200);
     };
+    document.addEventListener("keydown", function(e) {
+      if (e.key !== "Escape") return;
+      const openModals = document.querySelectorAll(".modal-backdrop.open");
+      if (!openModals.length) return;
+      const top = openModals[openModals.length - 1];
+      if (top.id === "selfie-modal" && typeof window.closeSelfieModal === "function") {
+        window.closeSelfieModal();
+      } else {
+        top.classList.remove("open");
+      }
+    });
   </script>
   {% block scripts %}{% endblock %}
 </body>

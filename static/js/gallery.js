@@ -16,6 +16,12 @@
   let lightboxList = [];
   let lightboxIdx = 0;
   let cameraStream = null;
+  let searchFilter = "";
+  let sortOrder = "newest";
+  let selectedOnlyFilter = false;
+  let minMatchPct = 36;
+  let lastSelfieUrl = null;
+  let touchStartX = null;
 
   const el = (id) => document.getElementById(id);
 
@@ -28,14 +34,35 @@
   }
 
   function currentDisplayList() {
-    return matchPhotos !== null ? matchPhotos : allPhotos;
+    let base = matchPhotos !== null
+      ? matchPhotos.filter((p) => Math.round((p.match_score || 0) * 100) >= minMatchPct)
+      : allPhotos.slice();
+
+    if (selectedOnlyFilter) {
+      base = base.filter((p) => selectedIds.has(p.id));
+    }
+    const q = searchFilter.trim().toLowerCase();
+    if (q) {
+      base = base.filter((p) => (p.original_filename || "").toLowerCase().includes(q));
+    }
+    if (matchPhotos === null && sortOrder === "oldest") {
+      base.sort((a, b) => a.id - b.id);
+    } else if (matchPhotos === null && sortOrder === "newest") {
+      base.sort((a, b) => b.id - a.id);
+    }
+    return base;
   }
 
-  function renderCountLine() {
+  function renderCountLine(visibleCount) {
     const countEl = el("gallery-count-line");
+    const selChip = el("btn-filter-selected");
+    if (selChip) {
+      selChip.textContent = `Selected only (${selectedIds.size})`;
+      selChip.classList.toggle("active", selectedOnlyFilter);
+    }
     if (!countEl) return;
     if (matchPhotos !== null) {
-      countEl.textContent = `${matchPhotos.length} selfie match${matchPhotos.length === 1 ? "" : "es"} shown out of ${allPhotos.length} event photos`;
+      countEl.textContent = `${visibleCount} selfie match${visibleCount === 1 ? "" : "es"} shown out of ${allPhotos.length} event photos`;
     } else {
       countEl.textContent = `${allPhotos.length} photo${allPhotos.length === 1 ? "" : "s"} • checks automatically for new shots`;
     }
@@ -57,13 +84,15 @@
     const grid = el("gallery-grid");
     if (!grid) return;
     const list = currentDisplayList();
-    renderCountLine();
+    renderCountLine(list.length);
     renderSelectionBar();
 
     if (!list.length) {
       grid.innerHTML =
         matchPhotos !== null
-          ? '<div class="card" style="grid-column:1/-1;"><p class="muted" style="margin:0;">No matches exceeded the face similarity threshold. Try a clearer, well-lit front-facing selfie.</p></div>'
+          ? '<div class="card" style="grid-column:1/-1;"><p class="muted" style="margin:0;">No matches exceeded the face similarity threshold. Lower the match slider or try a clearer, well-lit front-facing selfie.</p></div>'
+          : allPhotos.length > 0
+          ? '<div class="card" style="grid-column:1/-1;"><p class="muted" style="margin:0;">No photos match the active search or selection filter.</p></div>'
           : '<div class="card" style="grid-column:1/-1;"><p class="muted" style="margin:0;">Waiting for the photographer to publish the first photos. Leave this page open — new shots appear automatically.</p></div>';
       return;
     }
@@ -125,6 +154,8 @@
     const p = lightboxList[lightboxIdx];
     el("gl-img").src = p.preview_url;
     el("gl-title").textContent = p.original_filename;
+    const ctr = el("gl-counter");
+    if (ctr) ctr.textContent = `${lightboxIdx + 1} of ${lightboxList.length}`;
     el("gl-download").href = p.original_url + "?download=1";
     el("gl-select").textContent = selectedIds.has(p.id) ? "✓ Selected" : "Select";
     el("gallery-lightbox").classList.add("open");
@@ -181,6 +212,23 @@
         return;
       }
       matchPhotos = data.matches || [];
+      minMatchPct = Math.round((data.threshold || 0.36) * 100);
+      const slider = el("selfie-score-slider");
+      const scoreLbl = el("selfie-score-label");
+      if (slider) {
+        slider.min = String(minMatchPct);
+        slider.value = String(minMatchPct);
+      }
+      if (scoreLbl) scoreLbl.textContent = minMatchPct + "%";
+
+      const thumb = el("selfie-preview-thumb");
+      if (thumb) {
+        if (lastSelfieUrl) URL.revokeObjectURL(lastSelfieUrl);
+        lastSelfieUrl = URL.createObjectURL(blob);
+        thumb.src = lastSelfieUrl;
+        thumb.style.display = "block";
+      }
+
       window.closeSelfieModal();
       const banner = el("selfie-filter-banner");
       if (banner) {
@@ -316,14 +364,86 @@
     renderGrid();
   });
 
+  el("btn-retry-selfie")?.addEventListener("click", () => {
+    el("selfie-status").textContent = "";
+    el("selfie-modal")?.classList.add("open");
+  });
+
+  el("selfie-score-slider")?.addEventListener("input", (e) => {
+    minMatchPct = Number(e.target.value || 36);
+    const lbl = el("selfie-score-label");
+    if (lbl) lbl.textContent = minMatchPct + "%";
+    const visible = currentDisplayList().length;
+    el("selfie-banner-text").textContent =
+      `Showing ${visible} of ${matchPhotos ? matchPhotos.length : 0} selfie match(es) ≥ ${minMatchPct}%`;
+    renderGrid();
+  });
+
   el("btn-select-all-matches")?.addEventListener("click", () => {
     if (!matchPhotos) return;
-    for (const p of matchPhotos) selectedIds.add(p.id);
+    for (const p of currentDisplayList()) selectedIds.add(p.id);
     renderGrid();
+  });
+
+  el("gallery-search-input")?.addEventListener("input", (e) => {
+    searchFilter = e.target.value || "";
+    renderGrid();
+  });
+
+  el("gallery-sort-select")?.addEventListener("change", (e) => {
+    sortOrder = e.target.value || "newest";
+    renderGrid();
+  });
+
+  el("btn-filter-selected")?.addEventListener("click", () => {
+    selectedOnlyFilter = !selectedOnlyFilter;
+    renderGrid();
+  });
+
+  el("btn-share-gallery")?.addEventListener("click", async () => {
+    const shareUrl = window.location.href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: document.title, url: shareUrl });
+        return;
+      } catch (_) {
+        // User cancelled or unsupported fallback below
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      window.SnapToast("Gallery link copied to clipboard.");
+    } catch (_) {
+      window.SnapToast("Copy the link from the address bar to share.");
+    }
   });
 
   el("gl-prev")?.addEventListener("click", () => openLightbox(lightboxList, lightboxIdx - 1));
   el("gl-next")?.addEventListener("click", () => openLightbox(lightboxList, lightboxIdx + 1));
+
+  document.addEventListener("keydown", (e) => {
+    const lb = el("gallery-lightbox");
+    if (!lb || !lb.classList.contains("open")) return;
+    if (e.key === "ArrowLeft") openLightbox(lightboxList, lightboxIdx - 1);
+    else if (e.key === "ArrowRight") openLightbox(lightboxList, lightboxIdx + 1);
+  });
+
+  el("gl-stage")?.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches && e.touches.length === 1) touchStartX = e.touches[0].clientX;
+    },
+    { passive: true }
+  );
+  el("gl-stage")?.addEventListener("touchend", (e) => {
+    if (touchStartX === null || !e.changedTouches || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    touchStartX = null;
+    if (Math.abs(dx) >= 48) {
+      if (dx > 0) openLightbox(lightboxList, lightboxIdx - 1);
+      else openLightbox(lightboxList, lightboxIdx + 1);
+    }
+  });
   el("gl-select")?.addEventListener("click", () => {
     const p = lightboxList[lightboxIdx];
     if (p) {
@@ -349,7 +469,12 @@
     window.SnapToast("Thank you! Your review was sent to the studio.");
   });
 
-  // Boot + live polling
+  // Boot + visibility-aware live polling
   fetchPhotos(true);
-  setInterval(() => fetchPhotos(false), POLL_MS);
+  setInterval(() => {
+    if (!document.hidden) fetchPhotos(false);
+  }, POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) fetchPhotos(false);
+  });
 })();

@@ -28,6 +28,7 @@
         <span class="badge" title="Face models are not loaded on this server">Selfie search unavailable</span>
       {% endif %}
       <button type="button" id="btn-toggle-select-mode" class="btn btn-ghost-light">Select photos</button>
+      <button type="button" id="btn-share-gallery" class="btn btn-ghost-light">Share</button>
       {% if event.allow_bulk_download %}
         <a id="btn-download-all" class="btn btn-ghost-light" href="{{ url_for('gallery.api_gallery_download_all', guest_token=event.guest_token) }}">Download all (.zip)</a>
       {% endif %}
@@ -37,15 +38,34 @@
 
 <section class="container" style="padding:0.5rem 0 2rem;">
   <div id="selfie-filter-banner" class="card" style="display:none; margin-bottom:0.9rem; background:var(--brand-accent-soft); border-color:#b6d3c7;">
-    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.65rem;">
-      <div>
-        <strong id="selfie-banner-text">Showing selfie matches</strong>
-        <div class="muted" style="font-size:0.82rem;">Match quality depends on lighting, face angle and image quality.</div>
+    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.75rem;">
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        <img id="selfie-preview-thumb" class="selfie-preview-thumb" src="" alt="Your selfie" style="display:none;">
+        <div>
+          <strong id="selfie-banner-text">Showing selfie matches</strong>
+          <div class="muted" style="font-size:0.82rem;">Match quality depends on lighting, face angle and image quality.</div>
+        </div>
       </div>
-      <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+      <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+        <label class="match-range-wrap" title="Filter higher-confidence face matches">
+          <span>Min match: <strong id="selfie-score-label">36%</strong></span>
+          <input id="selfie-score-slider" type="range" min="36" max="70" value="36">
+        </label>
         <button type="button" id="btn-select-all-matches" class="btn btn-primary btn-sm">Select all matches</button>
+        <button type="button" id="btn-retry-selfie" class="btn btn-outline btn-sm">Try another selfie</button>
         <button type="button" id="btn-show-all-photos" class="btn btn-outline btn-sm">Show all photos</button>
       </div>
+    </div>
+  </div>
+
+  <div class="toolbar-row">
+    <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+      <input id="gallery-search-input" class="input" type="search" placeholder="Search filename..." style="max-width:210px; padding:0.38rem 0.65rem; font-size:0.84rem;">
+      <select id="gallery-sort-select" class="select" style="width:auto; padding:0.38rem 0.65rem; font-size:0.84rem;">
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+      </select>
+      <button type="button" id="btn-filter-selected" class="chip">Selected only (0)</button>
     </div>
   </div>
 
@@ -159,16 +179,19 @@
 <div id="gallery-lightbox" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
   <div class="lightbox-card">
     <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-      <strong id="gl-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></strong>
+      <div style="min-width:0;">
+        <strong id="gl-title" style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></strong>
+        <span id="gl-counter" style="font-size:0.76rem; color:rgba(247,242,232,0.72);"></span>
+      </div>
       <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-        <button type="button" id="gl-prev" class="btn btn-ghost-light btn-sm">Prev</button>
-        <button type="button" id="gl-next" class="btn btn-ghost-light btn-sm">Next</button>
+        <button type="button" id="gl-prev" class="btn btn-ghost-light btn-sm">← Prev</button>
+        <button type="button" id="gl-next" class="btn btn-ghost-light btn-sm">Next →</button>
         <button type="button" id="gl-select" class="btn btn-ghost-light btn-sm">Select</button>
         <a id="gl-download" class="btn btn-accent btn-sm" href="#" download>Download JPG</a>
         <button type="button" class="btn btn-ghost-light btn-sm" onclick="document.getElementById('gallery-lightbox').classList.remove('open')">Close</button>
       </div>
     </div>
-    <div class="lightbox-stage">
+    <div id="gl-stage" class="lightbox-stage">
       <img id="gl-img" src="" alt="">
     </div>
   </div>
@@ -182,5 +205,5 @@
     faceSearchAvailable: {{ face_search_available | tojson }}
   };
 </script>
-<script src="{{ url_for('static', filename='js/gallery.js') }}"></script>
+<script src="{{ url_for('static', filename='js/gallery.js') }}?v={{ asset_version }}"></script>
 {% endblock %}
