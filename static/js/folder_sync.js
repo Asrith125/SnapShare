@@ -279,12 +279,14 @@
         cache: "no-store",
       });
       if (!res.ok) {
-        throw new Error("Could not fetch server sync manifest (" + res.status + ")");
+        const err = new Error("Could not fetch server sync manifest (" + res.status + ")");
+        err.status = res.status;
+        throw err;
       }
       return res.json();
     }
 
-    async scanOnce() {
+    async scanOnce(retryErrors) {
       if (this.scanning || !this.dirHandle || !this.eventId) return;
       this.scanning = true;
       this._emitState();
@@ -323,7 +325,7 @@
             continue;
           }
 
-          if (prev.status === "verified" || prev.status === "skipped") {
+          if (prev.status === "verified" || prev.status === "skipped" || (prev.status === "error" && !retryErrors)) {
             continue;
           }
 
@@ -408,7 +410,22 @@
           }
         }
       } catch (err) {
-        this._logFeed(this.folderName || "Sync", "Scan warning", err.message || "Could not scan folder");
+        if (err && err.status === 404) {
+          this.stop(true);
+          this._logFeed(
+            this.folderName || "Sync",
+            "Event missing (404)",
+            "Event not found on server — refresh Studio (check persistent DB if on Render Free)"
+          );
+          if (typeof this.cb.onEventMissing === "function") {
+            this.cb.onEventMissing(this.eventId);
+          }
+        } else if (err && err.status === 401) {
+          this.stop(false);
+          this._logFeed(this.folderName || "Sync", "Session expired", "Please sign in again");
+        } else {
+          this._logFeed(this.folderName || "Sync", "Scan warning", err.message || "Could not scan folder");
+        }
       } finally {
         this.scanning = false;
         this._emitState();

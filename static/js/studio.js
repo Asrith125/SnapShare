@@ -17,6 +17,18 @@
     onPhotosPublished: () => {
       if (activeEventId) loadEventDetail(activeEventId, true);
     },
+    onEventMissing: async () => {
+      window.SnapToast(
+        "This event was not found on the server (404). Refreshing events list.",
+        true
+      );
+      await refreshEventsList();
+      if (!getActiveEvent()) {
+        activeEventId = events[0] ? events[0].id : null;
+        if (activeEventId) await selectEvent(activeEventId);
+        else renderActiveEventHeader(null);
+      }
+    },
   });
 
   function getActiveEvent() {
@@ -373,7 +385,7 @@
     else await syncEngine.start();
   });
 
-  el("btn-sync-scan")?.addEventListener("click", () => syncEngine.scanOnce());
+  el("btn-sync-scan")?.addEventListener("click", () => syncEngine.scanOnce(true));
   el("btn-sync-forget")?.addEventListener("click", () => syncEngine.forgetFolder());
   el("btn-sync-resume")?.addEventListener("click", async () => {
     const ok = await syncEngine.resumeSavedFolder();

@@ -19,6 +19,9 @@ from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 
 from snapshare.storage import LocalStorage, StorageBackend
 
+# Support high-resolution modern camera / 200MP phone JPEGs while capping extreme bombs
+Image.MAX_IMAGE_PIXELS = 350_000_000
+
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 EXIF_DATETIME_TAG = next(
@@ -137,14 +140,23 @@ def process_and_store_jpeg(
                     f"Unsupported image format '{fmt or 'unknown'}'. Only JPEG photos are accepted."
                 )
             captured_at = _extract_captured_at(img)
+            raw_w, raw_h = img.size
+            # Use libjpeg DCT downscaling on ultra-high-MP images to keep RAM low on small hosts
+            if raw_w * raw_h > 40_000_000:
+                img.draft("RGB", (preview_max_dim, preview_max_dim))
             oriented = ImageOps.exif_transpose(img)
-            width, height = oriented.size
+            exif_orient = img.getexif().get(274)
+            if raw_w * raw_h > 40_000_000:
+                # Preserve true full dimensions in metadata when drafted for preview generation
+                width, height = (raw_h, raw_w) if exif_orient in (5, 6, 7, 8) else (raw_w, raw_h)
+            else:
+                width, height = oriented.size
             preview_bytes = _resize_to_jpeg_bytes(oriented, preview_max_dim, quality=86)
             thumb_bytes = _resize_to_jpeg_bytes(oriented, thumb_max_dim, quality=80)
     except MediaValidationError:
         raise
-    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
-        raise MediaValidationError(f"Invalid or corrupted JPEG image: {exc}") from exc
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError) as exc:
+        raise MediaValidationError(f"Invalid or unsupported JPEG image: {exc}") from exc
 
     storage = _as_storage(media_dir)
     file_hash = sha256_bytes(raw_bytes)

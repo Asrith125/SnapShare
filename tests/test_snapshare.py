@@ -665,3 +665,29 @@ def test_supabase_storage_backend_end_to_end(tmp_path: Path, monkeypatch):
         server.shutdown()
         server.server_close()
 
+
+def test_ultra_high_res_jpeg_draft_and_decompression_limit(client):
+    _login(client)
+    ev = client.post("/api/events", json={"title": "High Res Test"}).get_json()["event"]
+
+    # 8000 x 6000 = 48 MP (> 40 MP draft threshold, solid color compresses tiny in JPEG)
+    img = Image.new("RGB", (8000, 6000), (35, 75, 60))
+    exif = Image.Exif()
+    exif[274] = 6  # Rotated 90 deg -> true oriented dimensions 6000 x 8000
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=75, exif=exif.tobytes())
+
+    up = client.post(
+        f"/api/events/{ev['id']}/photos",
+        data={"file": (io.BytesIO(buf.getvalue()), "pano_48mp.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+    photo = up.get_json()["photo"]
+    assert photo["width"] == 6000
+    assert photo["height"] == 8000
+
+    # Missing event sync-manifest cleanly returns 404 JSON
+    miss = client.get("/api/events/999999/sync-manifest")
+    assert miss.status_code == 404
+
