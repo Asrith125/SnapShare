@@ -37,7 +37,7 @@ Open `http://127.0.0.1:5000` and sign in at `/login` (default local credentials:
 
 See `render.yaml` and `Procfile` for Render deployment:
 
-- **Media persistence**: Temporary hosting filesystems lose uploaded photos on restart or redeploy. Always mount a persistent disk for `MEDIA_DIR` (and `SNAPSHARE_INSTANCE_DIR` if using SQLite), and keep original camera files backed up on your laptop.
+- **Free pilot vs live events**: `render.yaml` defaults to `plan: free` for pilot testing (ephemeral filesystem — uploaded photos and local SQLite data reset on restart or redeploy). For production live events, upgrade to a paid Render instance with a mounted persistent disk for `MEDIA_DIR` and a PostgreSQL `DATABASE_URL`, and always keep original camera files backed up on your laptop.
 - **Database**: Supports SQLite (default) and PostgreSQL via `DATABASE_URL`.
 - **Healthcheck**: `GET /api/health` reports database connectivity, `MEDIA_DIR` writability and free disk space, and OpenCV face model availability.
 

@@ -2,14 +2,10 @@ services:
   - type: web
     name: snapshare-ai
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: pip install -r requirements.txt && python scripts/download_face_models.py
-    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120
+    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
     healthCheckPath: /api/health
-    disk:
-      name: snapshare-media
-      mountPath: /var/data/snapshare
-      sizeGB: 10
     envVars:
       - key: SECRET_KEY
         generateValue: true
@@ -18,14 +14,8 @@ services:
       - key: STUDIO_PASSWORD
         sync: false
       - key: MEDIA_DIR
-        value: /var/data/snapshare/media
+        value: ./media
       - key: SNAPSHARE_INSTANCE_DIR
-        value: /var/data/snapshare/instance
-      - key: DATABASE_URL
-        fromDatabase:
-          name: snapshare-db
-          property: connectionString
-
-databases:
-  - name: snapshare-db
-    plan: basic-256mb
+        value: ./instance
+      - key: PYTHON_VERSION
+        value: 3.12.10
