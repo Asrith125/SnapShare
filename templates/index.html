@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}{{ studio.studio_name }} — SnapShare AI{% endblock %}
+{% block content %}
+<section class="hero-band">
+  <div class="container hero-grid">
+    <div>
+      <div class="eyebrow">Event Photography Workspace</div>
+      <h1 class="hero-title">Live event galleries from camera folder to guest phone.</h1>
+      <p class="hero-sub">
+        {{ studio.tagline or "Send JPGs automatically from a tethered laptop folder into a shared event gallery, share a QR code, and let guests find their photos with a selfie." }}
+      </p>
+      <div style="display:flex; flex-wrap:wrap; gap:0.75rem; margin-top:1.5rem;">
+        {% if current_user %}
+          <a class="btn btn-accent" href="{{ url_for('studio.studio_dashboard') }}">Open Studio Workspace</a>
+          <a class="btn btn-ghost-light" href="{{ url_for('studio.studio_tools') }}">Studio Management Tools</a>
+        {% else %}
+          <a class="btn btn-accent" href="{{ url_for('studio.login') }}">Photographer Studio Login</a>
+        {% endif %}
+        <a class="btn btn-ghost-light" href="{{ url_for('studio.public_portfolio') }}">View Studio Portfolio</a>
+      </div>
+    </div>
+
+    <div class="card" style="color:var(--ink); background:var(--paper-alt);">
+      <div class="eyebrow">Guest Access</div>
+      <h2 style="margin:0.25rem 0 0.4rem; font-size:1.25rem;">Open an event gallery</h2>
+      <p class="muted" style="margin-top:0; font-size:0.9rem;">
+        Scan an event QR code or enter your event link code below to browse live photos, download selections, or search with a selfie.
+      </p>
+      <form id="guest-jump-form" style="display:flex; gap:0.5rem; margin-top:0.9rem;">
+        <input class="input" id="guest-token-input" placeholder="Paste event link or guest code" required>
+        <button type="submit" class="btn btn-primary">Open</button>
+      </form>
+      <div style="margin-top:1.15rem; padding-top:0.95rem; border-top:1px solid var(--border); display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; font-size:0.84rem;">
+        <div>
+          <strong>For photographers</strong>
+          <div class="muted">Watch camera JPG folders, generate QRs, and prepare owner archives.</div>
+        </div>
+        <div>
+          <strong>For guests</strong>
+          <div class="muted">
+            Live phone gallery{% if face_status.available %} with AI selfie search{% endif %}.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="container" style="padding:2.6rem 0 1.4rem;">
+  <div class="eyebrow">The Event Photo Workflow</div>
+  <h2 style="margin:0.25rem 0 1.2rem; font-size:1.55rem;">Six steps from shutter to download</h2>
+  <div class="workflow-grid">
+    <div class="card">
+      <div class="step-num">1</div>
+      <strong>Capture</strong>
+      <p class="muted" style="margin:0.3rem 0 0; font-size:0.88rem;">The photographer takes a photo at the event.</p>
+    </div>
+    <div class="card">
+      <div class="step-num">2</div>
+      <strong>Save</strong>
+      <p class="muted" style="margin:0.3rem 0 0; font-size:0.88rem;">Camera tethering software saves JPGs to the laptop folder.</p>
+    </div>
+    <div class="card">
+      <div class="step-num">3</div>
+      <strong>Sync</strong>
+      <p class="muted" style="margin:0.3rem 0 0; font-size:0.88rem;">Studio watches the folder and subfolders and waits for writes to settle.</p>
+    </div>
+    <div class="card">
+      <div class="step-num">4</div>
+      <strong>Publish</strong>
+      <p class="muted" style="margin:0.3rem 0 0; font-size:0.88rem;">The server creates previews, verifies publication, and indexes faces.</p>
+    </div>
+    <div class="card">
+      <div class="step-num">5</div>
+      <strong>Share</strong>
+      <p class="muted" style="margin:0.3rem 0 0; font-size:0.88rem;">Guests scan the event QR code to open the live phone gallery.</p>
+    </div>
+    <div class="card">
+      <div class="step-num">6</div>
+      <strong>Download</strong>
+      <p class="muted" style="margin:0.3rem 0 0; font-size:0.88rem;">Guests find matches, pick favorites, or download the collection.</p>
+    </div>
+  </div>
+</section>
+
+{% if portfolio_photos %}
+<section class="container" style="padding:1.4rem 0 2rem;">
+  <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:1rem;">
+    <div>
+      <div class="eyebrow">Portfolio Highlights</div>
+      <h2 style="margin:0.2rem 0 0; font-size:1.45rem;">Selected studio frames</h2>
+    </div>
+    <a class="btn btn-outline btn-sm" href="{{ url_for('studio.public_portfolio') }}">See full portfolio</a>
+  </div>
+  <div class="photo-grid">
+    {% for p in portfolio_photos %}
+    <div class="photo-card">
+      <div class="photo-thumb-wrap">
+        <img src="{{ url_for('studio.api_portfolio_media', photo_id=p.id, variant='thumb') }}" alt="{{ p.event_title }}" loading="lazy">
+      </div>
+      <div class="photo-meta">
+        <span class="photo-name">{{ p.event_title }}</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.getElementById("guest-jump-form")?.addEventListener("submit", function(e) {
+    e.preventDefault();
+    const raw = (document.getElementById("guest-token-input").value || "").trim();
+    if (!raw) return;
+    const match = raw.match(/\/g\/([^/?#]+)/);
+    const token = match ? match[1] : raw.replace(/^\/+/, "");
+    window.location.href = "/g/" + encodeURIComponent(token);
+  });
+</script>
+{% endblock %}

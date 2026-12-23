@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ studio.studio_name }} — SnapShare AI{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/snapshare.css') }}">
+  <style>
+    :root {
+      --brand-primary: {{ studio.primary_color or '#18312A' }};
+      --brand-accent: {{ studio.accent_color or '#1E5B4B' }};
+    }
+  </style>
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="{{ url_for('studio.index') }}">
+        {% if studio.logo_path %}
+          <img class="brand-logo" src="{{ url_for('gallery.api_branding_logo') }}" alt="{{ studio.studio_name }}">
+        {% else %}
+          <span class="brand-mark">SS</span>
+        {% endif %}
+        <span>{{ studio.studio_name or 'SnapShare AI' }}</span>
+      </a>
+      <nav class="nav-links">
+        <a class="nav-link {% if request.path == '/' %}active{% endif %}" href="{{ url_for('studio.index') }}">Overview</a>
+        <a class="nav-link {% if request.path.startswith('/portfolio') %}active{% endif %}" href="{{ url_for('studio.public_portfolio') }}">Portfolio</a>
+        {% if current_user %}
+          <a class="nav-link {% if request.path == '/studio' %}active{% endif %}" href="{{ url_for('studio.studio_dashboard') }}">Studio</a>
+          <a class="nav-link {% if request.path.startswith('/studio/tools') %}active{% endif %}" href="{{ url_for('studio.studio_tools') }}">Studio Tools</a>
+          <form method="post" action="{{ url_for('studio.logout') }}" style="display:inline;">
+            <button type="submit" class="btn btn-ghost-light btn-sm">Sign out</button>
+          </form>
+        {% else %}
+          <a class="btn btn-ghost-light btn-sm" href="{{ url_for('studio.login') }}">Studio Login</a>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.75rem;">
+      <span>{{ studio.studio_name }} • Powered by SnapShare AI</span>
+      <span>
+        {% if studio.contact_email %}{{ studio.contact_email }}{% endif %}
+        {% if studio.instagram_handle %} • {{ studio.instagram_handle }}{% endif %}
+      </span>
+    </div>
+  </footer>
+
+  <script>
+    window.SnapToast = function(msg, isError) {
+      const stack = document.getElementById("toast-stack");
+      if (!stack) return;
+      const el = document.createElement("div");
+      el.className = "toast" + (isError ? " error" : "");
+      el.textContent = msg;
+      stack.appendChild(el);
+      setTimeout(() => { el.remove(); }, 4200);
+    };
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

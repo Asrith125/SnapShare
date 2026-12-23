@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} — SnapShare AI{% endblock %}
+{% block content %}
+<div class="container-narrow" style="padding: 3rem 0;">
+  <div class="card">
+    <div class="eyebrow">HTTP {{ code }}</div>
+    <h1 class="page-title">{{ message }}</h1>
+    <p class="muted">Return to the SnapShare AI home page or open the Studio workspace.</p>
+    <div style="display:flex; gap:0.65rem; margin-top:1rem;">
+      <a class="btn btn-primary" href="{{ url_for('studio.index') }}">Home</a>
+      <a class="btn btn-outline" href="{{ url_for('studio.studio_dashboard') }}">Open Studio</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

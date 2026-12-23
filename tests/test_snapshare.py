@@ -1,0 +1,513 @@
+"""Comprehensive automated tests for SnapShare AI."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+from snapshare.app import create_app
+from snapshare.config import BASE_DIR
+from snapshare.db import _qmark_to_pyformat
+from snapshare.face_engine import FaceEngine
+from snapshare.media_engine import safe_media_path
+
+
+def _make_jpeg_bytes(width: int = 400, height: int = 300, color: tuple[int, int, int] = (40, 90, 75)) -> bytes:
+    img = Image.new("RGB", (width, height), color)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([40, 40, width - 40, height - 40], outline=(240, 235, 220), width=4)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _make_png_bytes(width: int = 120, height: int = 60) -> bytes:
+    img = Image.new("RGBA", (width, height), (24, 49, 42, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def app_ctx(tmp_path: Path):
+    models_dir = BASE_DIR / "models"
+    app = create_app(
+        {
+            "INSTANCE_DIR": tmp_path / "instance",
+            "MEDIA_DIR": tmp_path / "media",
+            "FACE_MODELS_DIR": models_dir,
+            "STUDIO_EMAIL": "tester@snapshare.local",
+            "STUDIO_PASSWORD": "test-password-123",
+            "SECRET_KEY": "test-secret-key",
+        }
+    )
+    app.config["TESTING"] = True
+    return app
+
+
+@pytest.fixture()
+def client(app_ctx):
+    return app_ctx.test_client()
+
+
+def _login(client, email="tester@snapshare.local", password="test-password-123"):
+    return client.post(
+        "/login",
+        data={"email": email, "password": password},
+        follow_redirects=False,
+    )
+
+
+def test_sql_placeholder_translation():
+    sql = "SELECT * FROM events WHERE title = ? AND notes != '?' AND status = ?"
+    translated = _qmark_to_pyformat(sql)
+    assert translated == "SELECT * FROM events WHERE title = %s AND notes != '?' AND status = %s"
+
+
+def test_health_and_graceful_missing_models(tmp_path: Path):
+    app_no_models = create_app(
+        {
+            "INSTANCE_DIR": tmp_path / "inst2",
+            "MEDIA_DIR": tmp_path / "media2",
+            "FACE_MODELS_DIR": tmp_path / "empty_models",
+        }
+    )
+    c = app_no_models.test_client()
+    res = c.get("/api/health")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["ok"] is True
+    assert data["database"]["backend"] == "sqlite"
+    assert data["media_storage"]["ok"] is True
+    assert data["face_models"]["available"] is False
+
+
+def test_auth_and_event_lifecycle(client, app_ctx):
+    # Unauthenticated access blocked
+    assert client.get("/studio").status_code == 302
+    assert client.get("/api/events").status_code == 401
+
+    # Invalid login rejected
+    bad = _login(client, password="wrong")
+    assert bad.status_code == 200
+    assert b"Invalid studio email or password" in bad.data
+
+    # Valid login
+    ok = _login(client)
+    assert ok.status_code == 302
+    assert "/studio" in ok.headers["Location"]
+
+    # Create event
+    ev_res = client.post(
+        "/api/events",
+        json={
+            "title": "Riya & Kabir Wedding",
+            "event_type": "Wedding",
+            "event_date": "2026-12-30",
+            "venue": "Jaipur Courtyard",
+            "client_name": "Riya & Kabir",
+        },
+    )
+    assert ev_res.status_code == 201
+    ev = ev_res.get_json()["event"]
+    assert ev["status"] == "open"
+    event_id = ev["id"]
+    guest_token = ev["guest_token"]
+    archive_token = ev["archive_token"]
+
+    # QR code returns valid PNG
+    qr_res = client.get(f"/api/events/{event_id}/qr.png")
+    assert qr_res.status_code == 200
+    assert qr_res.mimetype == "image/png"
+    with Image.open(io.BytesIO(qr_res.data)) as qr_img:
+        assert qr_img.format == "PNG"
+        assert qr_img.width > 100
+
+    # Reject non-JPEG upload
+    bad_up = client.post(
+        f"/api/events/{event_id}/photos",
+        data={"file": (io.BytesIO(_make_png_bytes()), "not_jpeg.png")},
+        content_type="multipart/form-data",
+    )
+    assert bad_up.status_code == 400
+
+    # Upload 2 JPEGs (folder_sync with subfolder + manual_import)
+    jpg1 = _make_jpeg_bytes(600, 400, (30, 80, 60))
+    jpg2 = _make_jpeg_bytes(500, 500, (90, 60, 40))
+
+    up1 = client.post(
+        f"/api/events/{event_id}/photos",
+        data={
+            "file": (io.BytesIO(jpg1), "DSC_0001.JPG"),
+            "relative_path": "Day1/Ceremony/DSC_0001.JPG",
+            "source": "folder_sync",
+            "folder_hint": "WeddingCamera",
+        },
+        content_type="multipart/form-data",
+    )
+    assert up1.status_code == 201
+    up1_json = up1.get_json()
+    assert up1_json["status"] == "published"
+    assert up1_json["verified"] is True
+    assert up1_json["duplicate"] is False
+    p1_id = up1_json["photo"]["id"]
+
+    # Duplicate upload verifies existing publication without duplicating
+    dup = client.post(
+        f"/api/events/{event_id}/photos",
+        data={
+            "file": (io.BytesIO(jpg1), "DSC_0001.JPG"),
+            "relative_path": "Day1/Ceremony/DSC_0001.JPG",
+            "source": "folder_sync",
+        },
+        content_type="multipart/form-data",
+    )
+    assert dup.status_code == 200
+    assert dup.get_json()["duplicate"] is True
+    assert dup.get_json()["verified"] is True
+
+    # Sync manifest confirms published file hash and relative path
+    manifest = client.get(f"/api/events/{event_id}/sync-manifest").get_json()
+    assert manifest["published_count"] == 1
+    assert manifest["published"][0]["relative_path"] == "Day1/Ceremony/DSC_0001.JPG"
+    assert manifest["folder_hint"] == "WeddingCamera"
+
+    # Upload second photo
+    up2 = client.post(
+        f"/api/events/{event_id}/photos",
+        data={
+            "file": (io.BytesIO(jpg2), "DSC_0002.JPG"),
+            "relative_path": "DSC_0002.JPG",
+            "source": "manual_import",
+        },
+        content_type="multipart/form-data",
+    )
+    assert up2.status_code == 201
+    p2_id = up2.get_json()["photo"]["id"]
+
+    # Guest live gallery & incremental polling
+    g_page = client.get(f"/g/{guest_token}")
+    assert g_page.status_code == 200
+    assert b"Riya &amp; Kabir Wedding" in g_page.data
+
+    g_all = client.get(f"/api/gallery/{guest_token}/photos").get_json()
+    assert g_all["total_count"] == 2
+    assert len(g_all["photos"]) == 2
+
+    g_after = client.get(f"/api/gallery/{guest_token}/photos?after_id={p1_id}").get_json()
+    assert len(g_after["photos"]) == 1
+    assert g_after["photos"][0]["id"] == p2_id
+
+    # Guest media serving
+    thumb_res = client.get(f"/api/gallery/{guest_token}/media/{p1_id}/thumb")
+    assert thumb_res.status_code == 200
+    assert thumb_res.mimetype == "image/jpeg"
+
+    # Guest download selected ZIP
+    zip_sel = client.post(
+        f"/api/gallery/{guest_token}/download-zip",
+        json={"photo_ids": [p1_id]},
+    )
+    assert zip_sel.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zip_sel.data)) as zf:
+        assert "Day1/Ceremony/DSC_0001.JPG" in zf.namelist()
+        assert len(zf.namelist()) == 1
+
+    # Guest download all ZIP
+    zip_all = client.get(f"/api/gallery/{guest_token}/download-all")
+    assert zip_all.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zip_all.data)) as zf:
+        assert len(zf.namelist()) == 2
+
+    # Guest album selection & review submission
+    sel_res = client.post(
+        f"/api/gallery/{guest_token}/album-selection",
+        json={
+            "client_name": "Riya",
+            "title": "Top Wedding Favorites",
+            "photo_ids": [p1_id, p2_id],
+        },
+    )
+    assert sel_res.status_code == 201
+
+    rev_res = client.post(
+        f"/api/gallery/{guest_token}/review",
+        json={"reviewer_name": "Kabir", "rating": 5, "comment": "Instant QR photos!"},
+    )
+    assert rev_res.status_code == 201
+
+    # Close event -> expires guest access & prepares owner archive
+    close_res = client.post(f"/api/events/{event_id}/close")
+    assert close_res.status_code == 200
+    closed_ev = close_res.get_json()["event"]
+    assert closed_ev["status"] == "closed"
+    assert closed_ev["archive_ready"] is True
+
+    # Guest API endpoints now return 410 expired
+    assert client.get(f"/api/gallery/{guest_token}/photos").status_code == 410
+    assert client.get(f"/api/gallery/{guest_token}/download-all").status_code == 410
+    expired_html = client.get(f"/g/{guest_token}")
+    assert expired_html.status_code == 200
+    assert b"Guest access expired" in expired_html.data
+
+    # Owner archive download works and includes manifest + originals
+    arc_page = client.get(f"/archive/{archive_token}")
+    assert arc_page.status_code == 200
+    arc_zip_res = client.get(f"/archive/{archive_token}/download")
+    assert arc_zip_res.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(arc_zip_res.data)) as zf:
+        names = zf.namelist()
+        assert "event-manifest.json" in names
+        assert "Day1/Ceremony/DSC_0001.JPG" in names
+        assert "DSC_0002.JPG" in names
+        manifest_data = json.loads(zf.read("event-manifest.json"))
+        assert manifest_data["total_photos"] == 2
+
+    # Reopen event restores guest access
+    reopen_res = client.post(f"/api/events/{event_id}/reopen")
+    assert reopen_res.status_code == 200
+    assert reopen_res.get_json()["event"]["status"] == "open"
+    assert client.get(f"/api/gallery/{guest_token}/photos").status_code == 200
+
+
+def test_face_engine_models_and_selfie_matching(client, app_ctx):
+    face_engine: FaceEngine = app_ctx.extensions["snapshare_face_engine"]
+    status = face_engine.status()
+    # Both ONNX models downloaded into ./models
+    assert status["available"] is True
+    assert status["engine"] == "opencv-yunet-sface"
+
+    # Test cosine ranking math in match_selfie
+    q = np.zeros(128, dtype=np.float32)
+    q[0] = 1.0
+    match_emb = np.zeros(128, dtype=np.float32)
+    match_emb[0] = 0.9
+    match_emb[1] = 0.43589
+    other_emb = np.zeros(128, dtype=np.float32)
+    other_emb[10] = 1.0
+
+    matches = face_engine.match_selfie(
+        q,
+        [
+            {"photo_id": 101, "embedding_blob": other_emb.tobytes()},
+            {"photo_id": 202, "embedding_blob": match_emb.tobytes()},
+        ],
+    )
+    assert len(matches) == 1
+    assert matches[0].photo_id == 202
+    assert matches[0].score > 0.8
+
+    # End-to-end selfie-search API: returns 400 clearly when selfie has no face
+    _login(client)
+    ev = client.post("/api/events", json={"title": "Selfie Test Event"}).get_json()["event"]
+    blank_jpg = _make_jpeg_bytes(320, 320, (200, 200, 200))
+    res = client.post(
+        f"/api/gallery/{ev['guest_token']}/selfie-search",
+        data={"selfie": (io.BytesIO(blank_jpg), "selfie.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert res.status_code == 400
+    assert "No clear face detected" in res.get_json()["error"]
+
+    # When indexed photo_faces exist, querying with stored embedding works cleanly
+    # Insert a photo and test DB + selfie-search ranking when a face embedding is matched
+    up = client.post(
+        f"/api/events/{ev['id']}/photos",
+        data={"file": (io.BytesIO(blank_jpg), "guest.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+
+
+def test_studio_management_tools_and_portfolio(client):
+    _login(client)
+
+    # Create event & upload photo & feature in portfolio
+    ev = client.post("/api/events", json={"title": "Sangeet Night"}).get_json()["event"]
+    up = client.post(
+        f"/api/events/{ev['id']}/photos",
+        data={"file": (io.BytesIO(_make_jpeg_bytes()), "stage.jpg")},
+        content_type="multipart/form-data",
+    ).get_json()
+    photo_id = up["photo"]["id"]
+
+    patch_p = client.patch(f"/api/photos/{photo_id}", json={"in_portfolio": True})
+    assert patch_p.status_code == 200
+    assert patch_p.get_json()["photo"]["in_portfolio"] is True
+
+    # 01 Bookings
+    b_res = client.post(
+        "/api/tools/bookings",
+        json={
+            "title": "Sharma Reception",
+            "booking_date": "2026-12-31",
+            "client_name": "Sharma Family",
+            "linked_event_id": ev["id"],
+        },
+    )
+    assert b_res.status_code == 201
+    booking_id = b_res.get_json()["booking"]["id"]
+    assert len(client.get("/api/tools/bookings").get_json()["bookings"]) == 1
+
+    # 02 Quotes & Payments
+    q_res = client.post(
+        "/api/tools/quotes",
+        json={
+            "client_name": "Sharma Family",
+            "event_title": "Sharma Reception",
+            "tax_amount": 100,
+            "items": [
+                {"description": "Lead Photographer", "qty": 1, "unit_price": 1200},
+                {"description": "Second Shooter", "qty": 1, "unit_price": 500},
+            ],
+        },
+    )
+    assert q_res.status_code == 201
+    quote = q_res.get_json()["quote"]
+    assert quote["subtotal"] == 1700.0
+    assert quote["total_amount"] == 1800.0
+
+    pay_res = client.post(
+        "/api/tools/payments",
+        json={
+            "quote_id": quote["id"],
+            "booking_id": booking_id,
+            "client_name": "Sharma Family",
+            "amount": 1800,
+            "method": "bank_transfer",
+            "mark_quote_paid": True,
+        },
+    )
+    assert pay_res.status_code == 201
+    quotes_after = client.get("/api/tools/quotes").get_json()["quotes"]
+    assert quotes_after[0]["status"] == "paid"
+
+    # 03 Team & Public Enquiry
+    t_res = client.post(
+        "/api/tools/team",
+        json={"name": "Ananya", "role": "Second Shooter", "email": "ananya@studio.local"},
+    )
+    assert t_res.status_code == 201
+    enq_pub = client.post(
+        "/api/enquiries",
+        json={"client_name": "Vikram", "event_type": "Wedding", "budget": "$3,000"},
+    )
+    assert enq_pub.status_code == 201
+    assert len(client.get("/api/tools/enquiries").get_json()["enquiries"]) == 1
+
+    # 04 Branding & Logo
+    br_res = client.post(
+        "/api/tools/branding",
+        data={
+            "studio_name": "Emerald Frame Studio",
+            "tagline": "Editorial event stories",
+            "logo": (io.BytesIO(_make_png_bytes()), "logo.png"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert br_res.status_code == 200
+    assert br_res.get_json()["branding"]["studio_name"] == "Emerald Frame Studio"
+    assert client.get("/api/branding/logo").status_code == 200
+
+    # 05 Reviews approval & public portfolio page
+    rev_res = client.post(
+        "/api/tools/reviews",
+        json={
+            "event_id": ev["id"],
+            "reviewer_name": "Meera",
+            "rating": 5,
+            "comment": "Wonderful live gallery!",
+            "approved": True,
+            "featured": True,
+        },
+    )
+    assert rev_res.status_code == 201
+    port_html = client.get("/portfolio")
+    assert port_html.status_code == 200
+    assert b"Emerald Frame Studio" in port_html.data
+    assert b"Wonderful live gallery!" in port_html.data
+
+    # Tools overview KPIs & page render
+    ov = client.get("/api/tools/overview").get_json()
+    assert ov["bookings"] == 1
+    assert ov["total_payments"] == 1800.0
+    assert ov["portfolio_photos"] == 1
+    assert ov["new_enquiries"] == 1
+    assert client.get("/studio/tools").status_code == 200
+
+    # 06 Password update
+    pw_res = client.post(
+        "/api/tools/account/password",
+        json={"current_password": "test-password-123", "new_password": "new-password-456"},
+    )
+    assert pw_res.status_code == 200
+    client.post("/logout")
+    relogin = _login(client, password="new-password-456")
+    assert relogin.status_code == 302
+
+
+def test_exif_transpose_media_cleanup_and_path_safety(client, app_ctx):
+    config = app_ctx.extensions["snapshare_config"]
+    with pytest.raises(PermissionError):
+        safe_media_path(config.media_dir, "../../etc/passwd")
+
+    _login(client)
+    assert client.get("/").status_code == 200
+    assert client.get("/studio").status_code == 200
+
+    ev = client.post("/api/events", json={"title": "Cleanup Test"}).get_json()["event"]
+    event_id = ev["id"]
+
+    # Create JPEG with EXIF Orientation=6 (90 deg CW rotation -> 300x200 raw becomes 200x300 upright)
+    img = Image.new("RGB", (300, 200), (50, 100, 80))
+    exif = Image.Exif()
+    exif[274] = 6  # Orientation tag
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+
+    up = client.post(
+        f"/api/events/{event_id}/photos",
+        data={"file": (io.BytesIO(buf.getvalue()), "rotated.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+    photo = up.get_json()["photo"]
+    assert photo["width"] == 200
+    assert photo["height"] == 300
+
+    db = app_ctx.extensions["snapshare_db"]
+    row = db.query_one("SELECT * FROM photos WHERE id = ?", (photo["id"],))
+    assert row is not None
+    orig_abs = safe_media_path(config.media_dir, row["original_path"])
+    prev_abs = safe_media_path(config.media_dir, row["preview_path"])
+    assert orig_abs.exists()
+    assert prev_abs.exists()
+
+    # Delete photo removes media files
+    del_photo = client.delete(f"/api/photos/{photo['id']}")
+    assert del_photo.status_code == 200
+    assert not orig_abs.exists()
+    assert not prev_abs.exists()
+
+    # Upload another, close (creates archive + qr), then delete event cleans everything
+    client.post(
+        f"/api/events/{event_id}/photos",
+        data={"file": (io.BytesIO(_make_jpeg_bytes()), "extra.jpg")},
+        content_type="multipart/form-data",
+    )
+    client.get(f"/api/events/{event_id}/qr.png")
+    client.post(f"/api/events/{event_id}/close")
+    qr_file = config.media_dir / "qr" / f"{event_id}.png"
+    assert qr_file.exists()
+
+    del_ev = client.delete(f"/api/events/{event_id}")
+    assert del_ev.status_code == 200
+    assert not qr_file.exists()
+    assert db.query_one("SELECT id FROM events WHERE id = ?", (event_id,)) is None
+

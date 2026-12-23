@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}{% if event %}{{ event.title }} — Owner Archive{% else %}Archive Not Found{% endif %}{% endblock %}
+{% block content %}
+<div class="container-narrow" style="padding: 3rem 0;">
+  {% if not event %}
+    <div class="card">
+      <div class="eyebrow">Not found</div>
+      <h1 class="page-title">Owner archive not found</h1>
+      <p class="muted">Verify the archive link provided by your photographer.</p>
+    </div>
+  {% else %}
+    <div class="card">
+      <div class="eyebrow">Event Owner Archive</div>
+      <h1 class="page-title">{{ event.title }}</h1>
+      <p class="muted" style="margin-top:0.35rem;">
+        {{ event.event_type }}{% if event.event_date %} • {{ event.event_date }}{% endif %}{% if event.venue %} • {{ event.venue }}{% endif %}
+      </p>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:0.75rem; margin:1.25rem 0;">
+        <div class="sync-stat">
+          <div class="muted" style="font-size:0.76rem;">Event status</div>
+          <div class="sync-stat-val" style="font-size:1.05rem;">{{ event.status|title }}</div>
+        </div>
+        <div class="sync-stat">
+          <div class="muted" style="font-size:0.76rem;">Original photos</div>
+          <div class="sync-stat-val">{{ event.photo_count }}</div>
+        </div>
+        <div class="sync-stat">
+          <div class="muted" style="font-size:0.76rem;">Archive package</div>
+          <div class="sync-stat-val" style="font-size:1.05rem;">
+            {% if archive_size_mb %}{{ archive_size_mb }} MB{% elif event.archive_ready %}Ready{% else %}Pending close{% endif %}
+          </div>
+        </div>
+      </div>
+
+      {% if event.status == 'closed' %}
+        <a class="btn btn-primary" href="{{ url_for('studio.public_archive_download', archive_token=event.archive_token) }}">
+          Download Owner Archive (.zip)
+        </a>
+        <p class="muted" style="font-size:0.84rem; margin-top:0.75rem;">
+          Includes full-resolution original JPEG files and <code>event-manifest.json</code>. Guest QR access has expired.
+        </p>
+      {% else %}
+        <div class="badge badge-warn">Event is still live — archive unlocks once Studio closes the event.</div>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

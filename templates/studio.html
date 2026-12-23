@@ -1,0 +1,277 @@
+{% extends "base.html" %}
+{% block title %}Studio Workspace — {{ studio.studio_name }}{% endblock %}
+{% block content %}
+<div class="container">
+  <div class="page-header">
+    <div>
+      <div class="eyebrow">Photographer Studio</div>
+      <h1 class="page-title">Event & Folder Sync Workspace</h1>
+    </div>
+    <div style="display:flex; gap:0.6rem; flex-wrap:wrap; align-items:center;">
+      {% if face_status.available %}
+        <span class="badge badge-ok">AI Face Models Ready</span>
+      {% else %}
+        <span class="badge badge-warn" title="{{ face_status.error }}">AI Face Models Unavailable</span>
+      {% endif %}
+      <a class="btn btn-outline" href="{{ url_for('studio.studio_tools') }}">Studio Management Tools</a>
+      <button type="button" id="btn-new-event-open" class="btn btn-primary">+ New Event</button>
+    </div>
+  </div>
+
+  <div class="studio-layout">
+    <!-- Sidebar: Events -->
+    <aside class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+        <strong>Events</strong>
+        <span class="muted" style="font-size:0.8rem;">Select to manage</span>
+      </div>
+      <div id="studio-event-list" class="event-list"></div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <section>
+      <div id="studio-empty-state" class="card" style="display:none; text-align:center; padding:2.4rem 1.2rem;">
+        <h2 style="margin:0 0 0.4rem;">Create your first event</h2>
+        <p class="muted" style="max-width:44ch; margin:0 auto 1rem;">
+          Set up an event gallery before guests arrive, select your camera's save folder, and share the QR code.
+        </p>
+        <button type="button" id="btn-new-event-open-empty" class="btn btn-primary">+ Create Event</button>
+      </div>
+
+      <div id="studio-event-workspace" style="display:none;">
+        <!-- Event Controls Card -->
+        <div class="card" style="margin-bottom:1rem;">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:1rem; align-items:flex-start;">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+                <h2 id="ev-title" style="margin:0; font-size:1.45rem;"></h2>
+                <span id="ev-status-badge" class="badge badge-ok">Open</span>
+              </div>
+              <div id="ev-subtitle" class="muted" style="font-size:0.88rem; margin-top:0.25rem;"></div>
+            </div>
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+              <button type="button" id="btn-close-event" class="btn btn-outline btn-sm">Close Event &amp; Prepare Archive</button>
+              <button type="button" id="btn-reopen-event" class="btn btn-accent btn-sm" style="display:none;">Reopen Event</button>
+              <button type="button" id="btn-delete-event" class="btn btn-danger btn-sm">Delete Event</button>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-wrap:wrap; gap:1.25rem; margin-top:1rem; padding-top:0.9rem; border-top:1px solid var(--border); align-items:center;">
+            <div><strong id="ev-photo-count">0</strong> <span class="muted">photos published</span></div>
+            <div><strong id="ev-face-count">0</strong> <span class="muted">faces indexed</span></div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="toggle-face-search">
+              <span>AI selfie search enabled for guests</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="toggle-bulk-download">
+              <span>Allow Download All ZIP</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Photo Intake: Automatic Folder Sync + Manual JPEG Import -->
+        <div class="split-60-40" style="margin-bottom:1rem; align-items:start;">
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+              <div>
+                <div class="eyebrow">Automatic Folder Sync</div>
+                <strong id="sync-folder-name" style="font-size:1.05rem;">No folder chosen</strong>
+              </div>
+              <span id="sync-status-pill" class="badge">Not watching</span>
+            </div>
+
+            <div id="sync-resume-banner" style="display:none; margin-top:0.75rem; padding:0.7rem 0.85rem; background:var(--warn-soft); border:1px solid #ead5ad; border-radius:10px; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+              <span style="font-size:0.85rem;">Saved camera folder detected: <strong id="sync-resume-folder-name"></strong></span>
+              <button type="button" id="btn-sync-resume" class="btn btn-primary btn-sm">Resume Folder Sync</button>
+            </div>
+
+            <div id="sync-compat-note" style="display:none; margin-top:0.75rem; padding:0.7rem 0.85rem; background:var(--paper-alt); border:1px solid var(--border); border-radius:10px; font-size:0.82rem;">
+              Live directory watching requires Chromium (Chrome/Edge) over HTTPS or localhost. You can still import an entire folder with subfolders below:
+              <div style="margin-top:0.45rem;">
+                <input type="file" id="fallback-folder-input" webkitdirectory multiple accept=".jpg,.jpeg">
+              </div>
+            </div>
+
+            <div style="display:flex; flex-wrap:wrap; gap:0.5rem; margin-top:0.85rem;">
+              <button type="button" id="btn-choose-folder" class="btn btn-primary btn-sm">Choose Camera Folder</button>
+              <button type="button" id="btn-sync-toggle" class="btn btn-accent btn-sm" disabled>Start Sync</button>
+              <button type="button" id="btn-sync-scan" class="btn btn-outline btn-sm" disabled>Scan Now</button>
+              <button type="button" id="btn-sync-forget" class="btn btn-outline btn-sm" disabled>Clear Folder</button>
+            </div>
+
+            <div class="sync-steps-mini">
+              <div class="sync-stat">
+                <div class="muted" style="font-size:0.72rem;">JPGs found</div>
+                <div id="stat-discovered" class="sync-stat-val">0</div>
+              </div>
+              <div class="sync-stat">
+                <div class="muted" style="font-size:0.72rem;">Settling</div>
+                <div id="stat-settling" class="sync-stat-val">0</div>
+              </div>
+              <div class="sync-stat">
+                <div class="muted" style="font-size:0.72rem;">Published</div>
+                <div id="stat-uploaded" class="sync-stat-val">0</div>
+              </div>
+              <div class="sync-stat">
+                <div class="muted" style="font-size:0.72rem;">Verified skipped</div>
+                <div id="stat-skipped" class="sync-stat-val">0</div>
+              </div>
+            </div>
+
+            <div id="sync-feed" class="sync-feed"></div>
+          </div>
+
+          <!-- Manual Import & Guest Access -->
+          <div style="display:flex; flex-direction:column; gap:1rem;">
+            <div class="card">
+              <div class="eyebrow">Manual Photo Intake</div>
+              <strong style="display:block; margin-bottom:0.5rem;">Import selected JPEG photos</strong>
+              <div id="manual-dropzone" class="dropzone">
+                <div style="font-weight:600; font-size:0.9rem;">Drop JPGs here or click to select</div>
+                <div class="muted" style="font-size:0.78rem;">Accepts .jpg / .jpeg files</div>
+                <input id="manual-jpeg-input" type="file" accept=".jpg,.jpeg,image/jpeg" multiple style="display:none;">
+              </div>
+              <div id="manual-upload-status" class="muted" style="font-size:0.8rem; margin-top:0.5rem;"></div>
+            </div>
+
+            <div class="card">
+              <div class="eyebrow">Guest Access &amp; QR</div>
+              <div id="guest-expired-note" class="badge badge-warn" style="display:none; margin:0.45rem 0;">
+                Guest link is paused while event is closed.
+              </div>
+              <div class="qr-preview-box" style="margin-top:0.65rem;">
+                <img id="event-qr-img" src="" alt="Event Guest QR Code">
+                <div style="display:flex; gap:0.45rem; flex-wrap:wrap; justify-content:center;">
+                  <a id="btn-download-qr" class="btn btn-primary btn-sm" href="#">Download QR PNG</a>
+                  <a id="btn-open-guest" class="btn btn-outline btn-sm" href="#" target="_blank" rel="noopener">Open Gallery</a>
+                </div>
+              </div>
+              <div style="display:flex; gap:0.4rem; margin-top:0.7rem;">
+                <input id="guest-link-input" class="input" readonly>
+                <button type="button" id="btn-copy-guest-link" class="btn btn-outline btn-sm">Copy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Owner Archive Card -->
+        <div class="card" style="margin-bottom:1rem;">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.8rem;">
+            <div>
+              <div class="eyebrow">Event Owner Archive</div>
+              <div id="archive-status-text" class="muted" style="font-size:0.88rem; margin-top:0.2rem;"></div>
+            </div>
+            <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+              <a id="btn-download-archive" class="btn btn-primary btn-sm" href="#">Download Owner Archive (.zip)</a>
+              <a id="btn-open-archive" class="btn btn-outline btn-sm" href="#" target="_blank" rel="noopener">Archive Page</a>
+            </div>
+          </div>
+          <div style="display:flex; gap:0.4rem; margin-top:0.7rem; max-width:560px;">
+            <input id="archive-link-input" class="input" readonly>
+            <button type="button" id="btn-copy-archive-link" class="btn btn-outline btn-sm">Copy Archive Link</button>
+          </div>
+        </div>
+
+        <!-- Gallery Photos -->
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; margin-bottom:0.9rem; flex-wrap:wrap;">
+            <div>
+              <div class="eyebrow">Event Photos</div>
+              <strong style="font-size:1.05rem;">Published gallery &amp; portfolio picks</strong>
+            </div>
+            {% if face_status.available %}
+              <button type="button" id="btn-reindex-faces" class="btn btn-outline btn-sm">Re-index Faces</button>
+            {% endif %}
+          </div>
+          <div id="studio-photo-grid" class="photo-grid"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Create Event Modal -->
+<div id="new-event-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+      <h2 style="margin:0;">Create New Event</h2>
+      <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('new-event-modal').classList.remove('open')">Close</button>
+    </div>
+    <form id="create-event-form" class="form-grid">
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Event title *</label>
+        <input class="input" name="title" placeholder="e.g. Aarav & Meera Wedding" required>
+      </div>
+      <div class="field">
+        <label>Event type</label>
+        <select class="select" name="event_type">
+          <option>Wedding</option>
+          <option>Reception</option>
+          <option>Corporate</option>
+          <option>Birthday</option>
+          <option>Portrait Session</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Event date</label>
+        <input class="input" name="event_date" type="date">
+      </div>
+      <div class="field">
+        <label>Venue</label>
+        <input class="input" name="venue" placeholder="City or venue name">
+      </div>
+      <div class="field">
+        <label>Client name</label>
+        <input class="input" name="client_name">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Client email</label>
+        <input class="input" name="client_email" type="email">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label class="checkbox-row">
+          <input type="checkbox" name="face_search_enabled" checked>
+          <span>Enable AI selfie search ("Find my photos") when face models are available</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" name="allow_bulk_download" checked>
+          <span>Allow guests to use Download All (.zip)</span>
+        </label>
+      </div>
+      <div style="grid-column:1 / -1; display:flex; justify-content:flex-end; gap:0.5rem;">
+        <button type="submit" class="btn btn-primary">Create Event</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Studio Lightbox -->
+<div id="studio-lightbox" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="lightbox-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem;">
+      <strong id="studio-lb-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></strong>
+      <div style="display:flex; gap:0.45rem;">
+        <button type="button" id="studio-lb-prev" class="btn btn-ghost-light btn-sm">Prev</button>
+        <button type="button" id="studio-lb-next" class="btn btn-ghost-light btn-sm">Next</button>
+        <a id="studio-lb-download" class="btn btn-accent btn-sm" href="#" download>Original</a>
+        <button type="button" class="btn btn-ghost-light btn-sm" onclick="document.getElementById('studio-lightbox').classList.remove('open')">Close</button>
+      </div>
+    </div>
+    <div class="lightbox-stage">
+      <img id="studio-lb-img" src="" alt="">
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.STUDIO_BOOT = {
+    events: {{ events | tojson }},
+    activeEventId: {{ active_event_id | tojson }}
+  };
+</script>
+<script src="{{ url_for('static', filename='js/folder_sync.js') }}"></script>
+<script src="{{ url_for('static', filename='js/studio.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,317 @@
+{% extends "base.html" %}
+{% block title %}Studio Management Tools — {{ studio.studio_name }}{% endblock %}
+{% block content %}
+<div class="container" style="padding-bottom:3rem;">
+  <div class="page-header">
+    <div>
+      <div class="eyebrow">Studio Operations</div>
+      <h1 class="page-title">Studio Management Tools</h1>
+    </div>
+    <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
+      <a class="btn btn-outline" href="{{ url_for('studio.studio_dashboard') }}">Back to Event Studio</a>
+      <a class="btn btn-primary" href="{{ url_for('studio.public_portfolio') }}">Public Portfolio</a>
+    </div>
+  </div>
+
+  <!-- Summary KPIs -->
+  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(165px, 1fr)); gap:0.85rem; margin-bottom:1.2rem;">
+    <div class="card">
+      <div class="muted" style="font-size:0.78rem;">Bookings</div>
+      <div id="kpi-bookings" style="font-size:1.55rem; font-weight:700;">—</div>
+    </div>
+    <div class="card">
+      <div class="muted" style="font-size:0.78rem;">Recorded payments</div>
+      <div id="kpi-payments" style="font-size:1.55rem; font-weight:700;">—</div>
+    </div>
+    <div class="card">
+      <div class="muted" style="font-size:0.78rem;">New enquiries</div>
+      <div id="kpi-enquiries" style="font-size:1.55rem; font-weight:700;">—</div>
+    </div>
+    <div class="card">
+      <div class="muted" style="font-size:0.78rem;">Portfolio picks</div>
+      <div id="kpi-portfolio" style="font-size:1.55rem; font-weight:700;">—</div>
+    </div>
+    <div class="card">
+      <div class="muted" style="font-size:0.78rem;">Album selections</div>
+      <div id="kpi-selections" style="font-size:1.55rem; font-weight:700;">—</div>
+    </div>
+    <div class="card">
+      <div class="muted" style="font-size:0.78rem;">Reviews</div>
+      <div id="kpi-reviews" style="font-size:1.55rem; font-weight:700;">—</div>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" data-tab="calendar">01 Calendar</button>
+    <button type="button" class="tab-btn" data-tab="quotes">02 Quotes &amp; Payments</button>
+    <button type="button" class="tab-btn" data-tab="team">03 Team &amp; Enquiries</button>
+    <button type="button" class="tab-btn" data-tab="branding">04 Branding &amp; Portfolio</button>
+    <button type="button" class="tab-btn" data-tab="selections">05 Selections &amp; Reviews</button>
+    <button type="button" class="tab-btn" data-tab="readiness">06 Readiness &amp; Account</button>
+  </div>
+
+  <!-- Tab 1: Calendar -->
+  <section id="tab-calendar" class="tab-panel">
+    <div class="split-sidebar-main" style="align-items:start;">
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Add Booking</h2>
+        <form id="booking-form" class="form-grid" style="grid-template-columns:1fr;">
+          <div class="field"><label>Title *</label><input class="input" name="title" placeholder="e.g. Kapoor Wedding" required></div>
+          <div class="field"><label>Booking date *</label><input class="input" name="booking_date" type="date" required></div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr;">
+            <div class="field"><label>Start</label><input class="input" name="start_time" type="time"></div>
+            <div class="field"><label>End</label><input class="input" name="end_time" type="time"></div>
+          </div>
+          <div class="field"><label>Client name *</label><input class="input" name="client_name" required></div>
+          <div class="field"><label>Client contact</label><input class="input" name="client_contact" placeholder="Phone or email"></div>
+          <div class="field"><label>Venue</label><input class="input" name="venue"></div>
+          <div class="field">
+            <label>Status</label>
+            <select class="select" name="status">
+              <option value="confirmed">Confirmed</option>
+              <option value="inquiry">Inquiry</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Link to Studio event</label>
+            <select class="select" name="linked_event_id">
+              <option value="">None</option>
+              {% for ev in events %}
+                <option value="{{ ev.id }}">{{ ev.title }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field"><label>Notes</label><textarea class="textarea" name="notes" rows="2"></textarea></div>
+          <button type="submit" class="btn btn-primary">Save Booking</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Upcoming &amp; Past Bookings</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Booking</th><th>Client</th><th>Venue</th><th>Status</th><th></th></tr></thead>
+            <tbody id="bookings-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2: Quotes & Payments -->
+  <section id="tab-quotes" class="tab-panel" style="display:none;">
+    <div class="split-50-50" style="align-items:start;">
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Create Client Quote</h2>
+        <form id="quote-form" class="form-grid">
+          <div class="field"><label>Client name *</label><input class="input" name="client_name" required></div>
+          <div class="field"><label>Client email</label><input class="input" name="client_email" type="email"></div>
+          <div class="field"><label>Event title *</label><input class="input" name="event_title" required></div>
+          <div class="field"><label>Event date</label><input class="input" name="event_date" type="date"></div>
+          <div class="field"><label>Currency</label><input class="input" name="currency" value="USD"></div>
+          <div class="field"><label>Tax amount</label><input class="input" name="tax_amount" type="number" step="0.01" value="0"></div>
+          <div class="field" style="grid-column:1 / -1;">
+            <label>Line items</label>
+            <div id="quote-items-container" style="display:flex; flex-direction:column; gap:0.45rem;"></div>
+            <button type="button" id="btn-add-quote-line" class="btn btn-outline btn-sm" style="margin-top:0.45rem; width:max-content;">+ Add Line Item</button>
+          </div>
+          <div class="field" style="grid-column:1 / -1;"><label>Notes</label><textarea class="textarea" name="notes" rows="2"></textarea></div>
+          <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">Save Quote</button></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Record Payment</h2>
+        <form id="payment-form" class="form-grid">
+          <div class="field"><label>Client name *</label><input class="input" name="client_name" required></div>
+          <div class="field"><label>Amount *</label><input class="input" name="amount" type="number" step="0.01" min="0.01" required></div>
+          <div class="field"><label>Currency</label><input class="input" name="currency" value="USD"></div>
+          <div class="field">
+            <label>Method</label>
+            <select class="select" name="method">
+              <option value="bank_transfer">Bank transfer</option>
+              <option value="upi">UPI</option>
+              <option value="card">Card</option>
+              <option value="cash">Cash</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="field"><label>Link Quote</label><select class="select" id="payment-quote-select" name="quote_id"><option value="">None</option></select></div>
+          <div class="field"><label>Paid date</label><input class="input" name="paid_at" type="date"></div>
+          <div class="field" style="grid-column:1 / -1;"><label>Reference / Transaction ID</label><input class="input" name="reference"></div>
+          <div style="grid-column:1 / -1;">
+            <label class="checkbox-row"><input type="checkbox" name="mark_quote_paid"> <span>Mark linked quote as Paid</span></label>
+          </div>
+          <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-accent">Record Payment</button></div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:1rem;">
+      <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Quotes</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Quote #</th><th>Client</th><th>Event</th><th>Total</th><th>Status</th><th></th></tr></thead>
+          <tbody id="quotes-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:1rem;">
+      <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Payment Ledger</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Client</th><th>Quote</th><th>Method</th><th>Reference</th><th>Amount</th><th></th></tr></thead>
+          <tbody id="payments-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 3: Team & Enquiries -->
+  <section id="tab-team" class="tab-panel" style="display:none;">
+    <div class="split-50-50" style="align-items:start;">
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Add Studio Team Member</h2>
+        <form id="team-form" class="form-grid">
+          <div class="field"><label>Name *</label><input class="input" name="name" required></div>
+          <div class="field"><label>Role *</label><input class="input" name="role" placeholder="Second Shooter / Editor" required></div>
+          <div class="field"><label>Email</label><input class="input" name="email" type="email"></div>
+          <div class="field"><label>Phone</label><input class="input" name="phone"></div>
+          <div class="field"><label>Availability</label><input class="input" name="availability" value="available"></div>
+          <div class="field"><label>Rate / Notes</label><input class="input" name="rate_notes"></div>
+          <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">Add Team Member</button></div>
+        </form>
+        <div class="table-wrap" style="margin-top:1rem;">
+          <table>
+            <thead><tr><th>Name</th><th>Role</th><th>Contact</th><th>Status</th><th></th></tr></thead>
+            <tbody id="team-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Log Client Enquiry</h2>
+        <form id="enquiry-form" class="form-grid">
+          <div class="field"><label>Client name *</label><input class="input" name="client_name" required></div>
+          <div class="field"><label>Email</label><input class="input" name="client_email" type="email"></div>
+          <div class="field"><label>Phone</label><input class="input" name="client_phone"></div>
+          <div class="field"><label>Event type</label><input class="input" name="event_type" value="Wedding"></div>
+          <div class="field"><label>Event date</label><input class="input" name="event_date" type="date"></div>
+          <div class="field"><label>Budget</label><input class="input" name="budget"></div>
+          <div class="field" style="grid-column:1 / -1;"><label>Message</label><textarea class="textarea" name="message" rows="2"></textarea></div>
+          <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">Save Enquiry</button></div>
+        </form>
+        <div class="table-wrap" style="margin-top:1rem;">
+          <table>
+            <thead><tr><th>Client</th><th>Event</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody id="enquiries-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 4: Branding & Portfolio -->
+  <section id="tab-branding" class="tab-panel" style="display:none;">
+    <div class="split-sidebar-main" style="align-items:start;">
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Studio Branding</h2>
+        <form id="branding-form" class="form-grid" style="grid-template-columns:1fr;">
+          <div class="field"><label>Studio name</label><input class="input" name="studio_name"></div>
+          <div class="field"><label>Tagline</label><textarea class="textarea" name="tagline" rows="2"></textarea></div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr;">
+            <div class="field"><label>Primary color</label><input class="input" name="primary_color" type="color" value="#18312A" style="height:40px;"></div>
+            <div class="field"><label>Accent color</label><input class="input" name="accent_color" type="color" value="#1E5B4B" style="height:40px;"></div>
+          </div>
+          <div class="field"><label>Contact email</label><input class="input" name="contact_email" type="email"></div>
+          <div class="field"><label>Contact phone</label><input class="input" name="contact_phone"></div>
+          <div class="field"><label>Instagram handle</label><input class="input" name="instagram_handle" placeholder="@studio"></div>
+          <div class="field"><label>Website URL</label><input class="input" name="website_url"></div>
+          <div class="field"><label>Upload Studio Logo (PNG/JPG)</label><input class="input" name="logo" type="file" accept="image/*"></div>
+          <button type="submit" class="btn btn-primary">Save Branding</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2 style="margin:0 0 0.35rem; font-size:1.15rem;">Curate Portfolio Photos</h2>
+        <p class="muted" style="margin-top:0; font-size:0.86rem;">Choose which published event photos appear on the public Portfolio page.</p>
+        <div id="tools-portfolio-grid" class="photo-grid"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 5: Album Selections & Reviews -->
+  <section id="tab-selections" class="tab-panel" style="display:none;">
+    <div class="split-50-50" style="align-items:start;">
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Album Selections</h2>
+        <form id="selection-form" class="form-grid" style="margin-bottom:1rem;">
+          <div class="field">
+            <label>Event *</label>
+            <select class="select" name="event_id" required>
+              {% for ev in events %}
+                <option value="{{ ev.id }}">{{ ev.title }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field"><label>Client name *</label><input class="input" name="client_name" required></div>
+          <div class="field" style="grid-column:1 / -1;"><label>Title *</label><input class="input" name="title" placeholder="Wedding Album Shortlist" required></div>
+          <div class="field" style="grid-column:1 / -1;"><label>Photo IDs (comma separated)</label><input class="input" name="photo_ids_csv" placeholder="e.g. 1, 2, 5"></div>
+          <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary btn-sm">Add Selection</button></div>
+        </form>
+        <div id="selections-list" style="display:flex; flex-direction:column; gap:0.65rem;"></div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin:0 0 0.75rem; font-size:1.15rem;">Client Reviews</h2>
+        <form id="review-form" class="form-grid" style="margin-bottom:1rem;">
+          <div class="field"><label>Reviewer name *</label><input class="input" name="reviewer_name" required></div>
+          <div class="field">
+            <label>Rating</label>
+            <select class="select" name="rating">
+              <option value="5">5 ★</option><option value="4">4 ★</option><option value="3">3 ★</option><option value="2">2 ★</option><option value="1">1 ★</option>
+            </select>
+          </div>
+          <div class="field" style="grid-column:1 / -1;"><label>Comment *</label><textarea class="textarea" name="comment" rows="2" required></textarea></div>
+          <div style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary btn-sm">Add Review</button></div>
+        </form>
+        <div id="reviews-list" style="display:flex; flex-direction:column; gap:0.65rem;"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 6: Readiness & Account -->
+  <section id="tab-readiness" class="tab-panel" style="display:none;">
+    <div class="split-50-50" style="align-items:start;">
+      <div class="card">
+        <div class="eyebrow">Hosting &amp; Readiness</div>
+        <h2 style="margin:0.2rem 0 0.75rem; font-size:1.15rem;">Live System Diagnostics</h2>
+        <div id="health-diagnostics" class="muted">Checking system health...</div>
+        <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border); font-size:0.86rem;">
+          <strong>Pre-event trial checklist</strong>
+          <ul style="padding-left:1.15rem; margin:0.4rem 0 0;">
+            <li>Test the camera folder sync, subfolder detection, and upload settling on your laptop.</li>
+            <li>Scan the event QR code on a real guest phone browser.</li>
+            <li>Verify selected downloads, Download All ZIP, and AI selfie matches with consenting participants.</li>
+            <li>On hosted deployments (e.g. Render), ensure <code>MEDIA_DIR</code> points to a persistent disk and keep camera originals backed up.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="card">
+        <div class="eyebrow">Security</div>
+        <h2 style="margin:0.2rem 0 0.75rem; font-size:1.15rem;">Update Studio Password</h2>
+        <form id="password-form" class="form-grid" style="grid-template-columns:1fr;">
+          <div class="field"><label>Current password</label><input class="input" name="current_password" type="password" required></div>
+          <div class="field"><label>New password (min 8 chars)</label><input class="input" name="new_password" type="password" minlength="8" required></div>
+          <button type="submit" class="btn btn-primary">Update Password</button>
+        </form>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/studio_tools.js') }}"></script>
+{% endblock %}

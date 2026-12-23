@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{% if not_found %}Gallery Not Found{% else %}Event Gallery Closed{% endif %} — {{ studio.studio_name }}{% endblock %}
+{% block content %}
+<div class="container-narrow" style="padding: 3.2rem 0;">
+  <div class="card" style="text-align:center; padding:2.2rem 1.4rem;">
+    {% if not_found %}
+      <div class="eyebrow">Unavailable</div>
+      <h1 class="page-title">Event gallery not found</h1>
+      <p class="muted" style="max-width:46ch; margin:0.6rem auto 0;">
+        Please check the QR code or event link shared by your photographer.
+      </p>
+    {% else %}
+      <span class="badge badge-warn">Guest access expired</span>
+      <h1 class="page-title" style="margin-top:0.65rem;">{{ event.title }}</h1>
+      <p class="muted" style="max-width:50ch; margin:0.65rem auto 0;">
+        This event has closed and guest gallery access has expired. Contact {{ studio.studio_name }} or the event host for the owner archive.
+      </p>
+    {% endif %}
+    <div style="margin-top:1.4rem; display:flex; justify-content:center; gap:0.75rem; flex-wrap:wrap;">
+      <a class="btn btn-outline" href="{{ url_for('studio.public_portfolio') }}">Visit Studio Portfolio</a>
+      <a class="btn btn-primary" href="{{ url_for('studio.index') }}">SnapShare Home</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

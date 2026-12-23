@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}{{ event.title }} — Guest Gallery{% endblock %}
+{% block content %}
+<section class="container" style="padding:1.4rem 0 0.75rem;">
+  <div class="card-dark" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:1rem;">
+    <div>
+      <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+        <span class="badge badge-ok" style="background:rgba(30,169,113,0.18); color:#9ef0ca; border-color:rgba(158,240,202,0.35);">
+          <span class="dot-live"></span> Live gallery
+        </span>
+        {% if event.event_date %}
+          <span style="font-size:0.84rem; color:rgba(247,242,232,0.78);">{{ event.event_date }}</span>
+        {% endif %}
+        {% if event.venue %}
+          <span style="font-size:0.84rem; color:rgba(247,242,232,0.78);">• {{ event.venue }}</span>
+        {% endif %}
+      </div>
+      <h1 class="page-title" style="color:#f7f2e8; margin-top:0.45rem;">{{ event.title }}</h1>
+      <div id="gallery-count-line" style="font-size:0.88rem; color:rgba(247,242,232,0.8); margin-top:0.25rem;">
+        Loading photos...
+      </div>
+    </div>
+
+    <div style="display:flex; flex-wrap:wrap; gap:0.55rem;">
+      {% if face_search_available %}
+        <button type="button" id="btn-open-selfie-search" class="btn btn-accent">Find my photos (Selfie)</button>
+      {% elif event.face_search_enabled and not face_models_loaded %}
+        <span class="badge" title="Face models are not loaded on this server">Selfie search unavailable</span>
+      {% endif %}
+      <button type="button" id="btn-toggle-select-mode" class="btn btn-ghost-light">Select photos</button>
+      {% if event.allow_bulk_download %}
+        <a id="btn-download-all" class="btn btn-ghost-light" href="{{ url_for('gallery.api_gallery_download_all', guest_token=event.guest_token) }}">Download all (.zip)</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="container" style="padding:0.5rem 0 2rem;">
+  <div id="selfie-filter-banner" class="card" style="display:none; margin-bottom:0.9rem; background:var(--brand-accent-soft); border-color:#b6d3c7;">
+    <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.65rem;">
+      <div>
+        <strong id="selfie-banner-text">Showing selfie matches</strong>
+        <div class="muted" style="font-size:0.82rem;">Match quality depends on lighting, face angle and image quality.</div>
+      </div>
+      <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+        <button type="button" id="btn-select-all-matches" class="btn btn-primary btn-sm">Select all matches</button>
+        <button type="button" id="btn-show-all-photos" class="btn btn-outline btn-sm">Show all photos</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="gallery-grid" class="photo-grid"></div>
+</section>
+
+<!-- Optional Review Card -->
+<section class="container" style="padding:0 0 4.5rem;">
+  <details class="card">
+    <summary style="cursor:pointer; font-weight:600;">Leave a review for {{ studio.studio_name }}</summary>
+    <form id="guest-review-form" class="form-grid" style="margin-top:0.85rem;">
+      <div class="field">
+        <label>Your name *</label>
+        <input class="input" name="reviewer_name" required>
+      </div>
+      <div class="field">
+        <label>Rating</label>
+        <select class="select" name="rating">
+          <option value="5">5 ★ — Loved the gallery</option>
+          <option value="4">4 ★ — Great photos</option>
+          <option value="3">3 ★ — Good</option>
+          <option value="2">2 ★ — Fair</option>
+          <option value="1">1 ★ — Needs work</option>
+        </select>
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Comment *</label>
+        <textarea class="textarea" name="comment" rows="2" required placeholder="Share your experience at {{ event.title }}"></textarea>
+      </div>
+      <div>
+        <button type="submit" class="btn btn-primary btn-sm">Submit review</button>
+      </div>
+    </form>
+  </details>
+</section>
+
+<!-- Sticky Selection Bar -->
+<div id="gallery-selection-bar" class="sticky-action-bar">
+  <span id="selected-count-label" style="font-weight:600; font-size:0.88rem;">0 selected</span>
+  <button type="button" id="btn-download-selected" class="btn btn-accent btn-sm">Download selected (.zip)</button>
+  <button type="button" id="btn-open-album-modal" class="btn btn-ghost-light btn-sm">Save album picks</button>
+  <button type="button" id="btn-clear-selected" class="btn btn-ghost-light btn-sm">Clear</button>
+</div>
+
+<!-- AI Selfie Search Modal -->
+<div id="selfie-modal" class="modal-backdrop" onclick="if(event.target===this)window.closeSelfieModal()">
+  <div class="modal-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+      <div>
+        <div class="eyebrow">AI Selfie Search</div>
+        <h2 style="margin:0.15rem 0 0; font-size:1.3rem;">Find my photos</h2>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" onclick="window.closeSelfieModal()">Close</button>
+    </div>
+    <p class="muted" style="font-size:0.86rem; margin-top:0;">
+      Take a quick selfie or upload a clear photo of your face to compare against indexed event photos. Match quality depends on lighting, face angle and image quality.
+    </p>
+
+    <div id="selfie-camera-box" style="margin:0.75rem 0; display:none;">
+      <video id="selfie-video" class="camera-video" autoplay playsinline muted></video>
+      <div style="display:flex; gap:0.5rem; margin-top:0.6rem; justify-content:center;">
+        <button type="button" id="btn-snap-selfie" class="btn btn-primary">Capture Selfie &amp; Search</button>
+        <button type="button" id="btn-stop-camera" class="btn btn-outline">Cancel Camera</button>
+      </div>
+    </div>
+
+    <div style="display:flex; flex-wrap:wrap; gap:0.6rem; margin:0.8rem 0;">
+      <button type="button" id="btn-start-camera" class="btn btn-primary">Use Phone / Webcam Camera</button>
+      <label class="btn btn-outline" style="cursor:pointer;">
+        Upload Selfie Photo
+        <input id="selfie-file-input" type="file" accept="image/*" capture="user" style="display:none;">
+      </label>
+    </div>
+
+    <div id="selfie-status" class="muted" style="font-size:0.88rem; min-height:1.2rem;"></div>
+  </div>
+</div>
+
+<!-- Album Selection Modal -->
+<div id="album-selection-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+      <h2 style="margin:0; font-size:1.25rem;">Submit Album Selection</h2>
+      <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('album-selection-modal').classList.remove('open')">Close</button>
+    </div>
+    <form id="album-selection-form" class="form-grid">
+      <div class="field">
+        <label>Your name *</label>
+        <input class="input" name="client_name" required>
+      </div>
+      <div class="field">
+        <label>Email</label>
+        <input class="input" name="client_email" type="email">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Selection title</label>
+        <input class="input" name="title" value="{{ event.title }} Favorites">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Notes for the photographer</label>
+        <textarea class="textarea" name="notes" rows="2" placeholder="Any retouching or print layout preferences"></textarea>
+      </div>
+      <div style="grid-column:1 / -1;">
+        <button type="submit" class="btn btn-primary">Send Selection to Studio</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Guest Lightbox -->
+<div id="gallery-lightbox" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="lightbox-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+      <strong id="gl-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></strong>
+      <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+        <button type="button" id="gl-prev" class="btn btn-ghost-light btn-sm">Prev</button>
+        <button type="button" id="gl-next" class="btn btn-ghost-light btn-sm">Next</button>
+        <button type="button" id="gl-select" class="btn btn-ghost-light btn-sm">Select</button>
+        <a id="gl-download" class="btn btn-accent btn-sm" href="#" download>Download JPG</a>
+        <button type="button" class="btn btn-ghost-light btn-sm" onclick="document.getElementById('gallery-lightbox').classList.remove('open')">Close</button>
+      </div>
+    </div>
+    <div class="lightbox-stage">
+      <img id="gl-img" src="" alt="">
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.GALLERY_BOOT = {
+    guestToken: {{ event.guest_token | tojson }},
+    faceSearchAvailable: {{ face_search_available | tojson }}
+  };
+</script>
+<script src="{{ url_for('static', filename='js/gallery.js') }}"></script>
+{% endblock %}

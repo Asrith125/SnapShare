@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% block title %}Portfolio & Enquiries — {{ studio.studio_name }}{% endblock %}
+{% block content %}
+<section class="container" style="padding: 2rem 0 1rem;">
+  <div class="card-dark" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem;">
+    <div>
+      <div class="eyebrow">Studio Portfolio</div>
+      <h1 class="page-title" style="color:#f7f2e8;">{{ studio.studio_name }}</h1>
+      <p style="margin:0.35rem 0 0; color:rgba(247,242,232,0.82); max-width:56ch;">{{ studio.tagline }}</p>
+    </div>
+    <a class="btn btn-accent" href="#enquire">Book / Enquire</a>
+  </div>
+</section>
+
+<section class="container" style="padding:1rem 0 2rem;">
+  {% if photos %}
+    <div class="photo-grid">
+      {% for p in photos %}
+      <div class="photo-card">
+        <div class="photo-thumb-wrap" onclick="openPortfolioModal('{{ url_for('studio.api_portfolio_media', photo_id=p.id, variant='preview') }}', '{{ p.event_title|e }}')">
+          <img src="{{ url_for('studio.api_portfolio_media', photo_id=p.id, variant='thumb') }}" alt="{{ p.event_title }}" loading="lazy">
+        </div>
+        <div class="photo-meta">
+          <span class="photo-name">{{ p.event_title }}</span>
+          <span class="badge">{{ p.event_type }}</span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="card">
+      <p class="muted" style="margin:0;">No portfolio frames selected yet. Photographers can star event photos in Studio to feature them here.</p>
+    </div>
+  {% endif %}
+</section>
+
+{% if reviews %}
+<section class="container" style="padding:0.5rem 0 2rem;">
+  <div class="eyebrow">Client Reviews</div>
+  <h2 style="margin:0.2rem 0 1rem; font-size:1.35rem;">Words from couples & event hosts</h2>
+  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:1rem;">
+    {% for r in reviews %}
+    <div class="card">
+      <div style="color:#c88a1e; font-weight:700; margin-bottom:0.35rem;">
+        {% for _ in range(r.rating) %}★{% endfor %}
+      </div>
+      <p style="margin:0 0 0.65rem; font-size:0.93rem;">“{{ r.comment }}”</p>
+      <div class="muted" style="font-size:0.82rem;">
+        <strong>{{ r.reviewer_name }}</strong>{% if r.event_title %} • {{ r.event_title }}{% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section id="enquire" class="container" style="padding:0.5rem 0 3rem;">
+  <div class="card" style="max-width:720px;">
+    <div class="eyebrow">New Enquiry</div>
+    <h2 style="margin:0.2rem 0 0.4rem;">Plan your event photography</h2>
+    <p class="muted" style="margin-top:0; font-size:0.9rem;">Send your date and venue details straight to the studio team.</p>
+    <form id="portfolio-enquiry-form" class="form-grid" style="margin-top:0.8rem;">
+      <div class="field">
+        <label>Your name *</label>
+        <input class="input" name="client_name" required>
+      </div>
+      <div class="field">
+        <label>Email</label>
+        <input class="input" name="client_email" type="email">
+      </div>
+      <div class="field">
+        <label>Phone</label>
+        <input class="input" name="client_phone">
+      </div>
+      <div class="field">
+        <label>Event type</label>
+        <select class="select" name="event_type">
+          <option>Wedding</option>
+          <option>Engagement</option>
+          <option>Corporate</option>
+          <option>Birthday / Private</option>
+          <option>Portrait</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Event date</label>
+        <input class="input" name="event_date" type="date">
+      </div>
+      <div class="field">
+        <label>Venue / City</label>
+        <input class="input" name="venue">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Estimated budget</label>
+        <input class="input" name="budget" placeholder="e.g. $2,500">
+      </div>
+      <div class="field" style="grid-column:1 / -1;">
+        <label>Event notes</label>
+        <textarea class="textarea" name="message" rows="3" placeholder="Tell us about your schedule, guest count, and coverage needs."></textarea>
+      </div>
+      <div style="grid-column:1 / -1;">
+        <button type="submit" class="btn btn-primary">Send Enquiry</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<div id="portfolio-lightbox" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="lightbox-card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong id="portfolio-lb-title"></strong>
+      <button type="button" class="btn btn-ghost-light btn-sm" onclick="document.getElementById('portfolio-lightbox').classList.remove('open')">Close</button>
+    </div>
+    <div class="lightbox-stage">
+      <img id="portfolio-lb-img" src="" alt="">
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.openPortfolioModal = function(src, title) {
+    document.getElementById("portfolio-lb-img").src = src;
+    document.getElementById("portfolio-lb-title").textContent = title;
+    document.getElementById("portfolio-lightbox").classList.add("open");
+  };
+
+  document.getElementById("portfolio-enquiry-form")?.addEventListener("submit", async function(e) {
+    e.preventDefault();
+    const form = e.target;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    const res = await fetch("/api/enquiries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      window.SnapToast(data.error || "Failed to send enquiry.", true);
+      return;
+    }
+    form.reset();
+    window.SnapToast("Enquiry sent to the studio team.");
+  });
+</script>
+{% endblock %}
