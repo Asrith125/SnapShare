@@ -983,3 +983,29 @@ def test_supabase_auth_jwks_and_protected_routes(tmp_path: Path, monkeypatch):
         server.shutdown()
         server.server_close()
 
+
+def test_graceful_db_init_failure_reports_503_instead_of_crash(tmp_path: Path, monkeypatch):
+    import snapshare.app as app_mod
+
+    def _boom(_db, _config):
+        raise RuntimeError("Simulated DB connection failure (IPv6 unreachable)")
+
+    monkeypatch.setattr(app_mod, "init_schema", _boom)
+    app = app_mod.create_app(
+        {
+            "INSTANCE_DIR": tmp_path / "inst_fail",
+            "MEDIA_DIR": tmp_path / "media_fail",
+            "FACE_MODELS_DIR": tmp_path / "no_models",
+        }
+    )
+    c = app.test_client()
+    health = c.get("/api/health")
+    assert health.status_code == 503
+    data = health.get_json()
+    assert data["ok"] is False
+    assert "Simulated DB connection failure" in data["database"]["error"]
+
+    html_res = c.get("/")
+    assert html_res.status_code == 503
+    assert b"Simulated DB connection failure" in html_res.data
+

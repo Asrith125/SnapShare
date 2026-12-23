@@ -55,9 +55,13 @@ def _load_open_event_or_error(guest_token: str):
 def api_health():
     db, _, face_engine, storage = _get_deps()
     db_ok, db_err = db.ping()
+    init_err = current_app.extensions.get("snapshare_db_init_error")
+    if init_err and not db_err:
+        db_err = init_err
+        db_ok = False
     storage_status = storage.status()
     face_status = face_engine.status()
-    overall_ok = db_ok and bool(storage_status.get("ok"))
+    overall_ok = db_ok and bool(storage_status.get("ok")) and not bool(init_err)
     status_code = 200 if overall_ok else 503
 
     return (

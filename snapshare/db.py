@@ -96,11 +96,21 @@ class Database:
                 conn.execute("PRAGMA journal_mode = WAL")
             return conn
         assert psycopg is not None and dict_row is not None
-        return psycopg.connect(
-            self.database_url,
-            row_factory=dict_row,
-            prepare_threshold=None,
-        )
+        try:
+            return psycopg.connect(
+                self.database_url,
+                row_factory=dict_row,
+                prepare_threshold=None,
+                connect_timeout=8,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if ".supabase.co" in self.database_url and "pooler." not in self.database_url:
+                msg += (
+                    " (Hint: db.<ref>.supabase.co is IPv6-only; on Render use the IPv4 "
+                    "Supabase Transaction Pooler URL on pooler.supabase.com:6543.)"
+                )
+            raise RuntimeError(msg) from exc
 
     @contextmanager
     def session(self) -> Iterator[Any]:

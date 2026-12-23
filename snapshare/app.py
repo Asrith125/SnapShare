@@ -37,7 +37,12 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
     db = Database(config.database_url)
-    init_schema(db, config)
+    db_init_error: str | None = None
+    try:
+        init_schema(db, config)
+    except Exception as exc:
+        app.logger.exception("Database initialization failed during startup")
+        db_init_error = str(exc)
 
     face_engine = FaceEngine(
         models_dir=config.face_models_dir,
@@ -66,6 +71,7 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
     app.extensions["snapshare_config"] = config
     app.extensions["snapshare_db"] = db
+    app.extensions["snapshare_db_init_error"] = db_init_error
     app.extensions["snapshare_face_engine"] = face_engine
     app.extensions["snapshare_storage"] = storage
     app.extensions["snapshare_supabase_auth"] = supabase_auth
@@ -74,15 +80,77 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     app.register_blueprint(gallery_bp)
     app.register_blueprint(tools_bp)
 
+    @app.before_request
+    def _ensure_db_initialized():
+        if request.path.startswith("/static/"):
+            return None
+        pending_err = app.extensions.get("snapshare_db_init_error")
+        if not pending_err:
+            return None
+        try:
+            init_schema(db, config)
+            app.extensions["snapshare_db_init_error"] = None
+            return None
+        except Exception as exc:
+            app.extensions["snapshare_db_init_error"] = str(exc)
+            if request.path == "/api/health":
+                return None
+            if request.path.startswith("/api/"):
+                return (
+                    jsonify(
+                        {
+                            "error": "Database connection unavailable.",
+                            "detail": str(exc),
+                        }
+                    ),
+                    503,
+                )
+            return (
+                render_template(
+                    "error.html",
+                    code=503,
+                    message=f"Database connection unavailable: {exc}",
+                ),
+                503,
+            )
+
     @app.after_request
     def _commit_auth_cookies(response):
         return apply_auth_cookies(response)
 
     @app.context_processor
     def inject_globals():
+        if app.extensions.get("snapshare_db_init_error"):
+            return {
+                "studio": {
+                    "studio_name": config.default_studio_name,
+                    "tagline": "",
+                    "primary_color": "#18312A",
+                    "accent_color": "#1E5B4B",
+                    "logo_path": "",
+                    "contact_email": "",
+                    "instagram_handle": "",
+                },
+                "current_user": None,
+                "supabase_auth_enabled": config.supabase_auth_enabled,
+            }
+        try:
+            studio = get_studio_settings(db)
+            user = get_current_user()
+        except Exception:
+            studio = {
+                "studio_name": config.default_studio_name,
+                "tagline": "",
+                "primary_color": "#18312A",
+                "accent_color": "#1E5B4B",
+                "logo_path": "",
+                "contact_email": "",
+                "instagram_handle": "",
+            }
+            user = None
         return {
-            "studio": get_studio_settings(db),
-            "current_user": get_current_user(),
+            "studio": studio,
+            "current_user": user,
             "supabase_auth_enabled": config.supabase_auth_enabled,
         }
 
