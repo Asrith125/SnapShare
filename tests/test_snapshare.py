@@ -690,6 +690,8 @@ def test_ultra_high_res_jpeg_draft_and_decompression_limit(client):
     # Missing event sync-manifest cleanly returns 404 JSON
     miss = client.get("/api/events/999999/sync-manifest")
     assert miss.status_code == 404
+    # Stale ?event=999999 query param on /studio still renders cleanly
+    assert client.get("/studio?event=999999").status_code == 200
 
 
 def test_supabase_auth_jwks_and_protected_routes(tmp_path: Path, monkeypatch):

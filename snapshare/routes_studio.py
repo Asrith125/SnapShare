@@ -405,7 +405,11 @@ def studio_dashboard():
     rows = db.query_all("SELECT * FROM events ORDER BY id DESC")
     events = [serialize_event(db, r, base_url=base_url) for r in rows]
     requested_event_id = request.args.get("event", type=int)
-    active_event_id = requested_event_id or (events[0]["id"] if events else None)
+    valid_ids = {int(ev["id"]) for ev in events}
+    if requested_event_id in valid_ids:
+        active_event_id = requested_event_id
+    else:
+        active_event_id = events[0]["id"] if events else None
 
     return render_template(
         "studio.html",

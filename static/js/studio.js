@@ -291,7 +291,20 @@
 
   async function loadEventDetail(eventId, skipSyncReset) {
     const res = await fetch("/api/events/" + eventId, { cache: "no-store" });
-    if (!res.ok) return;
+    if (!res.ok) {
+      if (res.status === 404) {
+        events = events.filter((e) => Number(e.id) !== Number(eventId));
+        activeEventId = events[0] ? events[0].id : null;
+        renderEventList();
+        if (activeEventId) {
+          await selectEvent(activeEventId);
+        } else {
+          renderActiveEventHeader(null);
+        }
+        window.SnapToast("Event no longer exists — create a new event or select another.", true);
+      }
+      return;
+    }
     const data = await res.json();
     const idx = events.findIndex((e) => Number(e.id) === Number(eventId));
     if (idx >= 0) events[idx] = data.event;
