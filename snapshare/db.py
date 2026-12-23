@@ -96,7 +96,11 @@ class Database:
                 conn.execute("PRAGMA journal_mode = WAL")
             return conn
         assert psycopg is not None and dict_row is not None
-        return psycopg.connect(self.database_url, row_factory=dict_row)
+        return psycopg.connect(
+            self.database_url,
+            row_factory=dict_row,
+            prepare_threshold=None,
+        )
 
     @contextmanager
     def session(self) -> Iterator[Any]:

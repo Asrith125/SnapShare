@@ -15,10 +15,10 @@ from snapshare.face_engine import FaceEngine
 from snapshare.media_engine import (
     delete_photo_files,
     process_and_store_jpeg,
-    safe_media_path,
     sha256_bytes,
     write_photos_zip,
 )
+from snapshare.storage import LocalStorage, StorageBackend
 
 
 try:
@@ -253,11 +253,13 @@ def ingest_event_photo(
     filename: str,
     relative_path: str,
     source: str = "manual_import",
+    storage: StorageBackend | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Validate, store, publish, and face-index an event JPEG photo.
 
     Returns (photo_row, is_duplicate).
     """
+    active_storage = storage or LocalStorage(config.media_dir)
     event_id = int(event_row["id"])
     file_hash = sha256_bytes(raw_bytes)
     existing = db.query_one(
@@ -272,7 +274,7 @@ def ingest_event_photo(
         event_id=event_id,
         original_filename=filename,
         relative_path=relative_path,
-        media_dir=config.media_dir,
+        media_dir=active_storage,
         preview_max_dim=config.preview_max_dim,
         thumb_max_dim=config.thumb_max_dim,
     )
@@ -312,7 +314,7 @@ def ingest_event_photo(
                     "preview_path": processed.preview_rel_path,
                     "thumb_path": processed.thumb_rel_path,
                 },
-                config.media_dir,
+                active_storage,
             )
             winner = db.query_one(
                 "SELECT * FROM photos WHERE event_id = ? AND file_hash = ?",
@@ -330,15 +332,20 @@ def ingest_event_photo(
     return refreshed, False
 
 
-def build_event_archive(db: Database, config: AppConfig, event_row: dict[str, Any]) -> Path:
-    """Create or refresh the owner ZIP archive for an event inside MEDIA_DIR/archives."""
+def build_event_archive(
+    db: Database,
+    config: AppConfig,
+    event_row: dict[str, Any],
+    storage: StorageBackend | None = None,
+) -> str:
+    """Create or refresh the owner ZIP archive for an event and return its relative path."""
+    active_storage = storage or LocalStorage(config.media_dir)
     event_id = int(event_row["id"])
     photos = db.query_all(
         "SELECT * FROM photos WHERE event_id = ? AND status = 'published' ORDER BY id ASC",
         (event_id,),
     )
     archive_rel = f"archives/event_{event_id}_{event_row['slug']}.zip"
-    archive_abs = safe_media_path(config.media_dir, archive_rel)
     manifest = {
         "event_id": event_id,
         "title": event_row["title"],
@@ -362,15 +369,29 @@ def build_event_archive(db: Database, config: AppConfig, event_row: dict[str, An
             for p in photos
         ],
     }
-    write_photos_zip(photos, config.media_dir, dest_path=archive_abs, manifest_payload=manifest)
+    tmp_zip = write_photos_zip(
+        photos,
+        active_storage,
+        dest_rel_path=archive_rel,
+        manifest_payload=manifest,
+    )
+    try:
+        tmp_zip.unlink(missing_ok=True)
+    except OSError:
+        pass
     db.execute(
         "UPDATE events SET archive_path = ?, archive_ready = 1 WHERE id = ?",
         (archive_rel, event_id),
     )
-    return archive_abs
+    return archive_rel
 
 
-def close_event_and_archive(db: Database, config: AppConfig, event_row: dict[str, Any]) -> dict[str, Any]:
+def close_event_and_archive(
+    db: Database,
+    config: AppConfig,
+    event_row: dict[str, Any],
+    storage: StorageBackend | None = None,
+) -> dict[str, Any]:
     event_id = int(event_row["id"])
     closed_at = utc_now_iso()
     db.execute(
@@ -379,7 +400,7 @@ def close_event_and_archive(db: Database, config: AppConfig, event_row: dict[str
     )
     updated = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     assert updated is not None
-    build_event_archive(db, config, updated)
+    build_event_archive(db, config, updated, storage=storage)
     refreshed = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     assert refreshed is not None
     return refreshed

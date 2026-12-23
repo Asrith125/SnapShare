@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from pathlib import Path
 
 from flask import (
@@ -18,7 +17,7 @@ from flask import (
 )
 
 from snapshare.db import utc_now_iso
-from snapshare.media_engine import safe_media_path, write_photos_zip
+from snapshare.media_engine import write_photos_zip
 from snapshare.services import get_studio_settings, serialize_photo
 
 
@@ -29,11 +28,12 @@ def _get_deps():
     db = current_app.extensions["snapshare_db"]
     config = current_app.extensions["snapshare_config"]
     face_engine = current_app.extensions["snapshare_face_engine"]
-    return db, config, face_engine
+    storage = current_app.extensions["snapshare_storage"]
+    return db, config, face_engine, storage
 
 
 def _load_open_event_or_error(guest_token: str):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE guest_token = ?", (guest_token,))
     if not event:
         return None, (jsonify({"error": "Event gallery not found."}), 404)
@@ -52,25 +52,11 @@ def _load_open_event_or_error(guest_token: str):
 
 @gallery_bp.get("/api/health")
 def api_health():
-    db, config, face_engine = _get_deps()
+    db, _, face_engine, storage = _get_deps()
     db_ok, db_err = db.ping()
-
-    media_writable = False
-    media_err = None
-    disk_free_mb = 0.0
-    try:
-        config.media_dir.mkdir(parents=True, exist_ok=True)
-        probe = config.media_dir / ".health_probe"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
-        media_writable = True
-        usage = shutil.disk_usage(config.media_dir)
-        disk_free_mb = round(usage.free / (1024 * 1024), 1)
-    except Exception as exc:
-        media_err = str(exc)
-
+    storage_status = storage.status()
     face_status = face_engine.status()
-    overall_ok = db_ok and media_writable
+    overall_ok = db_ok and bool(storage_status.get("ok"))
     status_code = 200 if overall_ok else 503
 
     return (
@@ -82,12 +68,7 @@ def api_health():
                     "backend": db.backend,
                     "error": db_err,
                 },
-                "media_storage": {
-                    "ok": media_writable,
-                    "path": str(config.media_dir),
-                    "free_mb": disk_free_mb,
-                    "error": media_err,
-                },
+                "media_storage": storage_status,
                 "face_models": face_status,
             }
         ),
@@ -97,23 +78,23 @@ def api_health():
 
 @gallery_bp.get("/api/branding/logo")
 def api_branding_logo():
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     settings = get_studio_settings(db)
     rel = settings.get("logo_path") or ""
     if not rel:
         return jsonify({"error": "No studio logo configured."}), 404
     try:
-        abs_path = safe_media_path(config.media_dir, rel)
+        resp = storage.send_media(rel, "image/png", max_age=3600)
     except PermissionError:
         return jsonify({"error": "Invalid logo path."}), 403
-    if not abs_path.exists():
+    if resp is None:
         return jsonify({"error": "Studio logo file missing."}), 404
-    return send_file(abs_path, mimetype="image/png", max_age=3600)
+    return resp
 
 
 @gallery_bp.get("/g/<guest_token>")
 def guest_gallery_page(guest_token: str):
-    db, _, face_engine = _get_deps()
+    db, _, face_engine, _ = _get_deps()
     settings = get_studio_settings(db)
     event = db.query_one("SELECT * FROM events WHERE guest_token = ?", (guest_token,))
     if not event:
@@ -134,7 +115,7 @@ def guest_gallery_page(guest_token: str):
 
 @gallery_bp.get("/api/gallery/<guest_token>/photos")
 def api_gallery_photos(guest_token: str):
-    db, _, face_engine = _get_deps()
+    db, _, face_engine, _ = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err
@@ -193,7 +174,7 @@ def api_gallery_photos(guest_token: str):
 def api_gallery_media(guest_token: str, photo_id: int, variant: str):
     if variant not in ("thumb", "preview", "original"):
         return jsonify({"error": "Invalid media variant."}), 400
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err
@@ -207,26 +188,25 @@ def api_gallery_media(guest_token: str, photo_id: int, variant: str):
         return jsonify({"error": "Photo not found."}), 404
 
     col = {"thumb": "thumb_path", "preview": "preview_path", "original": "original_path"}[variant]
+    download = request.args.get("download") == "1"
     try:
-        abs_path = safe_media_path(config.media_dir, photo[col])
+        resp = storage.send_media(
+            photo[col],
+            "image/jpeg",
+            download=download,
+            download_name=photo["original_filename"],
+            max_age=3600,
+        )
     except PermissionError:
         return jsonify({"error": "Invalid media path."}), 403
-    if not abs_path.exists():
-        return jsonify({"error": "Photo file missing from media directory."}), 404
-
-    download = request.args.get("download") == "1"
-    return send_file(
-        abs_path,
-        mimetype="image/jpeg",
-        as_attachment=download,
-        download_name=photo["original_filename"],
-        max_age=3600,
-    )
+    if resp is None:
+        return jsonify({"error": "Photo file missing from media storage."}), 404
+    return resp
 
 
 @gallery_bp.post("/api/gallery/<guest_token>/selfie-search")
 def api_gallery_selfie_search(guest_token: str):
-    db, config, face_engine = _get_deps()
+    db, config, face_engine, _ = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err
@@ -323,7 +303,7 @@ def _stream_temp_zip(tmp_zip: Path, download_name: str):
 
 @gallery_bp.post("/api/gallery/<guest_token>/download-zip")
 def api_gallery_download_selected(guest_token: str):
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err
@@ -356,13 +336,13 @@ def api_gallery_download_selected(guest_token: str):
     if not photos:
         return jsonify({"error": "No matching published photos found."}), 404
 
-    tmp_zip = write_photos_zip(photos, config.media_dir)
+    tmp_zip = write_photos_zip(photos, storage)
     return _stream_temp_zip(tmp_zip, f"{event['slug']}-selected.zip")
 
 
 @gallery_bp.get("/api/gallery/<guest_token>/download-all")
 def api_gallery_download_all(guest_token: str):
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err
@@ -378,13 +358,13 @@ def api_gallery_download_all(guest_token: str):
     if not photos:
         return jsonify({"error": "No photos available yet to download."}), 404
 
-    tmp_zip = write_photos_zip(photos, config.media_dir)
+    tmp_zip = write_photos_zip(photos, storage)
     return _stream_temp_zip(tmp_zip, f"{event['slug']}-collection.zip")
 
 
 @gallery_bp.post("/api/gallery/<guest_token>/album-selection")
 def api_gallery_album_selection(guest_token: str):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err
@@ -425,7 +405,7 @@ def api_gallery_album_selection(guest_token: str):
 
 @gallery_bp.post("/api/gallery/<guest_token>/review")
 def api_gallery_submit_review(guest_token: str):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     event, err = _load_open_event_or_error(guest_token)
     if err:
         return err

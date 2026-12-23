@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 from urllib.parse import urlparse
 
@@ -22,7 +23,6 @@ from snapshare.media_engine import (
     MediaValidationError,
     delete_photo_files,
     generate_qr_png,
-    safe_media_path,
 )
 from snapshare.services import (
     build_event_archive,
@@ -44,7 +44,8 @@ def _get_deps():
     db = current_app.extensions["snapshare_db"]
     config = current_app.extensions["snapshare_config"]
     face_engine = current_app.extensions["snapshare_face_engine"]
-    return db, config, face_engine
+    storage = current_app.extensions["snapshare_storage"]
+    return db, config, face_engine, storage
 
 
 def _public_base_url() -> str:
@@ -63,7 +64,7 @@ def _is_safe_next_url(target: str) -> bool:
 
 @studio_bp.get("/")
 def index():
-    db, _, face_engine = _get_deps()
+    db, _, face_engine, _ = _get_deps()
     settings = get_studio_settings(db)
     user = get_current_user()
     portfolio_photos = db.query_all(
@@ -87,7 +88,7 @@ def index():
 
 @studio_bp.route("/login", methods=["GET", "POST"])
 def login():
-    db, config, _ = _get_deps()
+    db, config, _, _ = _get_deps()
     settings = get_studio_settings(db)
     if get_current_user() is not None:
         return redirect(url_for("studio.studio_dashboard"))
@@ -125,7 +126,7 @@ def logout():
 @studio_bp.get("/studio")
 @login_required
 def studio_dashboard():
-    db, _, face_engine = _get_deps()
+    db, _, face_engine, _ = _get_deps()
     settings = get_studio_settings(db)
     user = get_current_user()
     base_url = _public_base_url()
@@ -147,7 +148,7 @@ def studio_dashboard():
 @studio_bp.get("/studio/tools")
 @login_required
 def studio_tools():
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     settings = get_studio_settings(db)
     user = get_current_user()
     events = db.query_all("SELECT id, title, event_date, status FROM events ORDER BY id DESC")
@@ -161,7 +162,7 @@ def studio_tools():
 
 @studio_bp.get("/portfolio")
 def public_portfolio():
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     settings = get_studio_settings(db)
     photos = db.query_all(
         """
@@ -195,7 +196,7 @@ def public_portfolio():
 def api_portfolio_media(photo_id: int, variant: str):
     if variant not in ("thumb", "preview"):
         return jsonify({"error": "Invalid variant."}), 400
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     photo = db.query_one(
         "SELECT * FROM photos WHERE id = ? AND in_portfolio = 1 AND status = 'published'",
         (photo_id,),
@@ -203,24 +204,27 @@ def api_portfolio_media(photo_id: int, variant: str):
     if not photo:
         return jsonify({"error": "Portfolio photo not found."}), 404
     col = "thumb_path" if variant == "thumb" else "preview_path"
-    abs_path = safe_media_path(config.media_dir, photo[col])
-    if not abs_path.exists():
+    try:
+        resp = storage.send_media(photo[col], "image/jpeg", max_age=3600)
+    except PermissionError:
+        return jsonify({"error": "Invalid media path."}), 403
+    if resp is None:
         return jsonify({"error": "Photo file missing."}), 404
-    return send_file(abs_path, mimetype="image/jpeg", max_age=3600)
+    return resp
 
 
 @studio_bp.get("/archive/<archive_token>")
 def public_archive_page(archive_token: str):
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     settings = get_studio_settings(db)
     event = db.query_one("SELECT * FROM events WHERE archive_token = ?", (archive_token,))
     if not event:
         return render_template("archive.html", studio=settings, event=None), 404
     serialized = serialize_event(db, event, base_url=_public_base_url())
     archive_size_mb = 0.0
-    if event["archive_path"]:
+    if event["archive_path"] and hasattr(storage, "resolve_path"):
         try:
-            arc_abs = safe_media_path(config.media_dir, event["archive_path"])
+            arc_abs = storage.resolve_path(event["archive_path"])
             if arc_abs.exists():
                 archive_size_mb = round(arc_abs.stat().st_size / (1024 * 1024), 2)
         except PermissionError:
@@ -235,30 +239,27 @@ def public_archive_page(archive_token: str):
 
 @studio_bp.get("/archive/<archive_token>/download")
 def public_archive_download(archive_token: str):
-    db, config, _ = _get_deps()
+    db, config, _, storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE archive_token = ?", (archive_token,))
     if not event:
         return jsonify({"error": "Archive not found."}), 404
     if event["status"] != "closed":
         return jsonify({"error": "Archive becomes downloadable once the event is closed."}), 409
 
-    archive_abs = None
-    if event["archive_path"]:
-        try:
-            candidate = safe_media_path(config.media_dir, event["archive_path"])
-            if candidate.exists():
-                archive_abs = candidate
-        except PermissionError:
-            archive_abs = None
-    if archive_abs is None:
-        archive_abs = build_event_archive(db, config, event)
+    archive_rel = event["archive_path"] or ""
+    if not archive_rel or not storage.exists(archive_rel):
+        archive_rel = build_event_archive(db, config, event, storage=storage)
 
-    return send_file(
-        archive_abs,
-        mimetype="application/zip",
-        as_attachment=True,
+    resp = storage.send_media(
+        archive_rel,
+        "application/zip",
+        download=True,
         download_name=f"{event['slug']}-owner-archive.zip",
+        max_age=0,
     )
+    if resp is None:
+        return jsonify({"error": "Archive file missing."}), 404
+    return resp
 
 
 # --- Studio Event APIs ---
@@ -267,7 +268,7 @@ def public_archive_download(archive_token: str):
 @studio_bp.get("/api/events")
 @login_required
 def api_list_events():
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     base_url = _public_base_url()
     rows = db.query_all("SELECT * FROM events ORDER BY id DESC")
     return jsonify({"events": [serialize_event(db, r, base_url=base_url) for r in rows]})
@@ -276,7 +277,7 @@ def api_list_events():
 @studio_bp.post("/api/events")
 @login_required
 def api_create_event():
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     user = get_current_user()
     payload = request.get_json(silent=True) or request.form.to_dict() or {}
     try:
@@ -289,7 +290,7 @@ def api_create_event():
 @studio_bp.get("/api/events/<int:event_id>")
 @login_required
 def api_get_event(event_id: int):
-    db, _, face_engine = _get_deps()
+    db, _, face_engine, _ = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
@@ -309,7 +310,7 @@ def api_get_event(event_id: int):
 @studio_bp.patch("/api/events/<int:event_id>")
 @login_required
 def api_update_event(event_id: int):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
@@ -344,18 +345,18 @@ def api_update_event(event_id: int):
 @studio_bp.post("/api/events/<int:event_id>/close")
 @login_required
 def api_close_event(event_id: int):
-    db, config, _ = _get_deps()
+    db, config, _, storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
-    updated = close_event_and_archive(db, config, event)
+    updated = close_event_and_archive(db, config, event, storage=storage)
     return jsonify({"event": serialize_event(db, updated, base_url=_public_base_url())})
 
 
 @studio_bp.post("/api/events/<int:event_id>/reopen")
 @login_required
 def api_reopen_event(event_id: int):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
@@ -366,24 +367,17 @@ def api_reopen_event(event_id: int):
 @studio_bp.delete("/api/events/<int:event_id>")
 @login_required
 def api_delete_event(event_id: int):
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
 
     photos = db.query_all("SELECT * FROM photos WHERE event_id = ?", (event_id,))
     for p in photos:
-        delete_photo_files(p, config.media_dir)
+        delete_photo_files(p, storage)
     if event["archive_path"]:
-        try:
-            arc = safe_media_path(config.media_dir, event["archive_path"])
-            if arc.exists():
-                arc.unlink()
-        except Exception:
-            pass
-    qr_file = config.media_dir / "qr" / f"{event_id}.png"
-    if qr_file.exists():
-        qr_file.unlink()
+        storage.delete(event["archive_path"])
+    storage.delete(f"qr/{event_id}.png")
 
     db.execute("DELETE FROM events WHERE id = ?", (event_id,))
     return jsonify({"deleted": True, "event_id": event_id})
@@ -392,7 +386,7 @@ def api_delete_event(event_id: int):
 @studio_bp.get("/api/events/<int:event_id>/sync-manifest")
 @login_required
 def api_sync_manifest(event_id: int):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
@@ -420,7 +414,7 @@ def api_sync_manifest(event_id: int):
 @studio_bp.post("/api/events/<int:event_id>/photos")
 @login_required
 def api_upload_event_photos(event_id: int):
-    db, config, face_engine = _get_deps()
+    db, config, face_engine, media_storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
@@ -462,6 +456,7 @@ def api_upload_event_photos(event_id: int):
                 filename=filename,
                 relative_path=rel_path,
                 source=source,
+                storage=media_storage,
             )
             uploaded_results.append(
                 {
@@ -497,7 +492,7 @@ def api_upload_event_photos(event_id: int):
 @studio_bp.post("/api/events/<int:event_id>/reindex-faces")
 @login_required
 def api_reindex_event_faces(event_id: int):
-    db, config, face_engine = _get_deps()
+    db, _, face_engine, storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
@@ -511,9 +506,9 @@ def api_reindex_event_faces(event_id: int):
     total_faces = 0
     for photo in photos:
         try:
-            abs_path = safe_media_path(config.media_dir, photo["original_path"])
-            if abs_path.exists():
-                total_faces += index_photo_faces(db, face_engine, photo, abs_path.read_bytes())
+            raw_bytes = storage.get_bytes(photo["original_path"])
+            if raw_bytes:
+                total_faces += index_photo_faces(db, face_engine, photo, raw_bytes)
         except Exception:
             continue
 
@@ -523,17 +518,18 @@ def api_reindex_event_faces(event_id: int):
 @studio_bp.get("/api/events/<int:event_id>/qr.png")
 @login_required
 def api_event_qr(event_id: int):
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
 
     guest_url = f"{_public_base_url()}/g/{event['guest_token']}"
-    qr_path = config.media_dir / "qr" / f"{event_id}.png"
-    generate_qr_png(guest_url, qr_path)
+    qr_rel = f"qr/{event_id}.png"
+    qr_bytes = generate_qr_png(guest_url, storage, qr_rel)
     download = request.args.get("download") == "1"
+
     return send_file(
-        qr_path,
+        io.BytesIO(qr_bytes),
         mimetype="image/png",
         as_attachment=download,
         download_name=f"{event['slug']}-guest-qr.png",
@@ -544,24 +540,28 @@ def api_event_qr(event_id: int):
 @studio_bp.get("/api/events/<int:event_id>/archive/download")
 @login_required
 def api_studio_archive_download(event_id: int):
-    db, config, _ = _get_deps()
+    db, config, _, storage = _get_deps()
     event = db.query_one("SELECT * FROM events WHERE id = ?", (event_id,))
     if not event:
         return jsonify({"error": "Event not found."}), 404
 
-    archive_abs = build_event_archive(db, config, event)
-    return send_file(
-        archive_abs,
-        mimetype="application/zip",
-        as_attachment=True,
+    archive_rel = build_event_archive(db, config, event, storage=storage)
+    resp = storage.send_media(
+        archive_rel,
+        "application/zip",
+        download=True,
         download_name=f"{event['slug']}-owner-archive.zip",
+        max_age=0,
     )
+    if resp is None:
+        return jsonify({"error": "Archive file missing."}), 404
+    return resp
 
 
 @studio_bp.patch("/api/photos/<int:photo_id>")
 @login_required
 def api_update_photo(photo_id: int):
-    db, _, _ = _get_deps()
+    db, _, _, _ = _get_deps()
     photo = db.query_one("SELECT * FROM photos WHERE id = ?", (photo_id,))
     if not photo:
         return jsonify({"error": "Photo not found."}), 404
@@ -580,11 +580,11 @@ def api_update_photo(photo_id: int):
 @studio_bp.delete("/api/photos/<int:photo_id>")
 @login_required
 def api_delete_photo(photo_id: int):
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     photo = db.query_one("SELECT * FROM photos WHERE id = ?", (photo_id,))
     if not photo:
         return jsonify({"error": "Photo not found."}), 404
-    delete_photo_files(photo, config.media_dir)
+    delete_photo_files(photo, storage)
     db.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
     return jsonify({"deleted": True, "photo_id": photo_id})
 
@@ -594,15 +594,15 @@ def api_delete_photo(photo_id: int):
 def api_studio_media(photo_id: int, variant: str):
     if variant not in ("thumb", "preview", "original"):
         return jsonify({"error": "Invalid variant."}), 400
-    db, config, _ = _get_deps()
+    db, _, _, storage = _get_deps()
     photo = db.query_one("SELECT * FROM photos WHERE id = ?", (photo_id,))
     if not photo:
         return jsonify({"error": "Photo not found."}), 404
     col = {"thumb": "thumb_path", "preview": "preview_path", "original": "original_path"}[variant]
     try:
-        abs_path = safe_media_path(config.media_dir, photo[col])
+        resp = storage.send_media(photo[col], "image/jpeg", max_age=3600)
     except PermissionError:
         return jsonify({"error": "Invalid path."}), 403
-    if not abs_path.exists():
+    if resp is None:
         return jsonify({"error": "Photo file missing."}), 404
-    return send_file(abs_path, mimetype="image/jpeg", max_age=3600)
+    return resp

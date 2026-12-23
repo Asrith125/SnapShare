@@ -57,6 +57,9 @@ class AppConfig:
     yunet_model_filename: str
     sface_model_filename: str
     expose_demo_login_hint: bool
+    supabase_url: str
+    supabase_service_role_key: str
+    supabase_storage_bucket: str
 
 
 def load_config(overrides: dict | None = None) -> AppConfig:
@@ -126,4 +129,20 @@ def load_config(overrides: dict | None = None) -> AppConfig:
         ),
         expose_demo_login_hint=not is_render
         and os.environ.get("HIDE_DEMO_LOGIN_HINT", "0") != "1",
+        supabase_url=str(
+            overrides.get("SUPABASE_URL", os.environ.get("SUPABASE_URL", ""))
+        ).strip(),
+        supabase_service_role_key=str(
+            overrides.get(
+                "SUPABASE_SERVICE_ROLE_KEY",
+                os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""),
+            )
+        ).strip(),
+        supabase_storage_bucket=str(
+            overrides.get(
+                "SUPABASE_STORAGE_BUCKET",
+                os.environ.get("SUPABASE_STORAGE_BUCKET", "snapshare-media"),
+            )
+        ).strip()
+        or "snapshare-media",
     )

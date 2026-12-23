@@ -33,13 +33,19 @@ python app.py
 
 Open `http://127.0.0.1:5000` and sign in at `/login` (default local credentials: `studio@snapshare.local` / `snapshare-studio`, configurable via `STUDIO_EMAIL` and `STUDIO_PASSWORD`).
 
-## Hosting & Media Persistence (Render)
+## Free Persistent Hosting (Render Free + Supabase Free — \$0, No Card)
 
-See `render.yaml` and `Procfile` for Render deployment:
+To keep both your **database** and **uploaded photos** permanently across Render restarts/redeploys for free:
 
-- **Free pilot vs live events**: `render.yaml` defaults to `plan: free` for pilot testing (ephemeral filesystem — uploaded photos and local SQLite data reset on restart or redeploy). For production live events, upgrade to a paid Render instance with a mounted persistent disk for `MEDIA_DIR` and a PostgreSQL `DATABASE_URL`, and always keep original camera files backed up on your laptop.
-- **Database**: Supports SQLite (default) and PostgreSQL via `DATABASE_URL`.
-- **Healthcheck**: `GET /api/health` reports database connectivity, `MEDIA_DIR` writability and free disk space, and OpenCV face model availability.
+1. Create a free project at **supabase.com** (includes PostgreSQL + 1 GB Storage without a credit card).
+2. Copy the PostgreSQL connection string (`DATABASE_URL`), Project URL (`SUPABASE_URL`), and `service_role` key (`SUPABASE_SERVICE_ROLE_KEY`).
+3. Deploy this repository on **Render Free** via [render.yaml](render.yaml), then add those 3 variables in Render Dashboard → **Environment**:
+   - `DATABASE_URL` = Supabase PostgreSQL URL
+   - `SUPABASE_URL` = `https://<project-ref>.supabase.co`
+   - `SUPABASE_SERVICE_ROLE_KEY` = Supabase `service_role` key (SnapShare auto-creates the private `snapshare-media` bucket)
+4. Verify `GET /api/health` reports `database.backend: "postgresql"` and `media_storage.backend: "supabase"`.
+
+*(Without `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, SnapShare stores photos locally in `MEDIA_DIR`, which resets on Render Free restarts.)*
 
 ## Pre-Event Readiness Trial
 

@@ -16,6 +16,7 @@ from snapshare.routes_studio import studio_bp
 from snapshare.routes_tools import tools_bp
 from snapshare.schema import init_schema
 from snapshare.services import get_studio_settings
+from snapshare.storage import LocalStorage, SupabaseStorage
 
 
 def create_app(config_overrides: dict | None = None) -> Flask:
@@ -44,9 +45,19 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         match_threshold=config.face_match_threshold,
     )
 
+    if config.supabase_url and config.supabase_service_role_key:
+        storage = SupabaseStorage(
+            supabase_url=config.supabase_url,
+            service_role_key=config.supabase_service_role_key,
+            bucket=config.supabase_storage_bucket,
+        )
+    else:
+        storage = LocalStorage(config.media_dir)
+
     app.extensions["snapshare_config"] = config
     app.extensions["snapshare_db"] = db
     app.extensions["snapshare_face_engine"] = face_engine
+    app.extensions["snapshare_storage"] = storage
 
     app.register_blueprint(studio_bp)
     app.register_blueprint(gallery_bp)

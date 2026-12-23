@@ -591,11 +591,17 @@
     const box = el("health-diagnostics");
     try {
       const d = await api("/api/health");
+      const ms = d.media_storage || {};
+      const storageDetail =
+        ms.backend === "supabase"
+          ? `Supabase bucket <code>${esc(ms.bucket || "")}</code>`
+          : `<code>${esc(ms.path || "")}</code> (${ms.free_mb || 0} MB free)`;
       box.innerHTML = `
         <div style="display:flex; flex-direction:column; gap:0.5rem; color:var(--ink);">
           <div><strong>Database:</strong> <span class="badge ${d.database.ok ? "badge-ok" : "badge-danger"}">${esc(d.database.backend)} (${d.database.ok ? "Connected" : "Error"})</span></div>
-          <div><strong>Media directory:</strong> <span class="badge ${d.media_storage.ok ? "badge-ok" : "badge-danger"}">${d.media_storage.ok ? "Writable" : "Not writable"}</span> <code>${esc(d.media_storage.path)}</code> (${d.media_storage.free_mb} MB free)</div>
+          <div><strong>Media storage (${esc(ms.backend || "local")}):</strong> <span class="badge ${ms.ok ? "badge-ok" : "badge-danger"}">${ms.ok ? "Ready" : "Error"}</span> ${storageDetail}</div>
           <div><strong>AI Face models:</strong> <span class="badge ${d.face_models.available ? "badge-ok" : "badge-warn"}">${esc(d.face_models.engine)}</span></div>
+          ${ms.error ? `<div class="muted" style="font-size:0.82rem;">${esc(ms.error)}</div>` : ""}
           ${d.face_models.error ? `<div class="muted" style="font-size:0.82rem;">${esc(d.face_models.error)}</div>` : ""}
         </div>
       `;

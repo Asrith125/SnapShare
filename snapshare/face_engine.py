@@ -80,10 +80,14 @@ class FaceEngine:
                     score_threshold=0.72,
                     nms_threshold=0.3,
                     top_k=5000,
+                    backend_id=cv2.dnn.DNN_BACKEND_OPENCV,
+                    target_id=cv2.dnn.DNN_TARGET_CPU,
                 )
                 self._recognizer = cv2.FaceRecognizerSF_create(
                     str(self.sface_path),
                     "",
+                    backend_id=cv2.dnn.DNN_BACKEND_OPENCV,
+                    target_id=cv2.dnn.DNN_TARGET_CPU,
                 )
                 self._load_error = None
                 return True

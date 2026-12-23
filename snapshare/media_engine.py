@@ -17,6 +17,8 @@ from typing import Iterable
 import qrcode
 from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 
+from snapshare.storage import LocalStorage, StorageBackend
+
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 EXIF_DATETIME_TAG = next(
@@ -78,13 +80,13 @@ def sanitize_relative_path(rel_path: str, fallback_filename: str) -> str:
 
 def safe_media_path(media_dir: Path, rel_path: str) -> Path:
     """Resolve a stored relative media path strictly inside media_dir."""
-    root = media_dir.resolve()
-    target = (root / rel_path).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise PermissionError("Attempted path traversal outside media directory.") from exc
-    return target
+    return LocalStorage(media_dir).resolve_path(rel_path)
+
+
+def _as_storage(storage_or_dir: StorageBackend | Path) -> StorageBackend:
+    if isinstance(storage_or_dir, Path):
+        return LocalStorage(storage_or_dir)
+    return storage_or_dir
 
 
 def _extract_captured_at(img: Image.Image) -> str:
@@ -117,11 +119,11 @@ def process_and_store_jpeg(
     event_id: int,
     original_filename: str,
     relative_path: str,
-    media_dir: Path,
+    media_dir: StorageBackend | Path,
     preview_max_dim: int = 1800,
     thumb_max_dim: int = 520,
 ) -> ProcessedPhoto:
-    """Validate JPEG bytes, extract dimensions/EXIF, and write original/preview/thumb."""
+    """Validate JPEG bytes, extract dimensions/EXIF, and store original/preview/thumb."""
     if not raw_bytes:
         raise MediaValidationError("Uploaded file is empty.")
 
@@ -144,6 +146,7 @@ def process_and_store_jpeg(
     except (UnidentifiedImageError, OSError, SyntaxError) as exc:
         raise MediaValidationError(f"Invalid or corrupted JPEG image: {exc}") from exc
 
+    storage = _as_storage(media_dir)
     file_hash = sha256_bytes(raw_bytes)
     safe_name = sanitize_filename(original_filename)
     safe_rel = sanitize_relative_path(relative_path, safe_name)
@@ -153,17 +156,9 @@ def process_and_store_jpeg(
     prev_rel = f"previews/{event_id}/{stem_id}.jpg"
     thumb_rel = f"thumbs/{event_id}/{stem_id}.jpg"
 
-    orig_abs = safe_media_path(media_dir, orig_rel)
-    prev_abs = safe_media_path(media_dir, prev_rel)
-    thumb_abs = safe_media_path(media_dir, thumb_rel)
-
-    orig_abs.parent.mkdir(parents=True, exist_ok=True)
-    prev_abs.parent.mkdir(parents=True, exist_ok=True)
-    thumb_abs.parent.mkdir(parents=True, exist_ok=True)
-
-    orig_abs.write_bytes(raw_bytes)
-    prev_abs.write_bytes(preview_bytes)
-    thumb_abs.write_bytes(thumb_bytes)
+    storage.put_bytes(orig_rel, raw_bytes, "image/jpeg")
+    storage.put_bytes(prev_rel, preview_bytes, "image/jpeg")
+    storage.put_bytes(thumb_rel, thumb_bytes, "image/jpeg")
 
     return ProcessedPhoto(
         file_hash=file_hash,
@@ -179,8 +174,8 @@ def process_and_store_jpeg(
     )
 
 
-def save_branding_logo(raw_bytes: bytes, media_dir: Path, filename: str) -> str:
-    """Validate and save studio branding logo as PNG inside media_dir/branding."""
+def save_branding_logo(raw_bytes: bytes, storage_or_dir: StorageBackend | Path, filename: str) -> str:
+    """Validate and save studio branding logo as PNG."""
     if not raw_bytes:
         raise MediaValidationError("Uploaded logo is empty.")
     try:
@@ -193,14 +188,17 @@ def save_branding_logo(raw_bytes: bytes, media_dir: Path, filename: str) -> str:
     except Exception as exc:
         raise MediaValidationError(f"Invalid logo image: {exc}") from exc
 
+    storage = _as_storage(storage_or_dir)
     rel = f"branding/studio_logo_{uuid.uuid4().hex[:8]}.png"
-    target = safe_media_path(media_dir, rel)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(png_bytes)
+    storage.put_bytes(rel, png_bytes, "image/png")
     return rel
 
 
-def generate_qr_png(url: str, output_path: Path | None = None) -> bytes:
+def generate_qr_png(
+    url: str,
+    storage_or_path: StorageBackend | Path | None = None,
+    rel_path: str | None = None,
+) -> bytes:
     """Render a high-contrast QR PNG image for an event guest URL."""
     qr = qrcode.QRCode(
         version=None,
@@ -214,9 +212,11 @@ def generate_qr_png(url: str, output_path: Path | None = None) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     data = buf.getvalue()
-    if output_path is not None:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(data)
+    if isinstance(storage_or_path, Path):
+        storage_or_path.parent.mkdir(parents=True, exist_ok=True)
+        storage_or_path.write_bytes(data)
+    elif storage_or_path is not None and rel_path:
+        storage_or_path.put_bytes(rel_path, data, "image/png")
     return data
 
 
@@ -240,21 +240,18 @@ def _unique_arcname(candidate: str, used: set[str]) -> str:
 
 def write_photos_zip(
     photos: Iterable[dict],
-    media_dir: Path,
-    dest_path: Path | None = None,
+    storage_or_dir: StorageBackend | Path,
+    dest_rel_path: str | None = None,
     manifest_payload: dict | None = None,
 ) -> Path:
-    """Write selected or event photos to a ZIP file and return its Path.
+    """Write selected or event photos to a temporary ZIP file (and optionally upload to storage).
 
-    If dest_path is None, writes a temporary file (caller should clean up or stream).
+    Returns the local temporary ZIP Path; caller is responsible for unlinking when done.
     """
-    if dest_path is None:
-        fd, tmp_name = tempfile.mkstemp(prefix="snapshare_", suffix=".zip")
-        os.close(fd)
-        target = Path(tmp_name)
-    else:
-        target = dest_path
-        target.parent.mkdir(parents=True, exist_ok=True)
+    storage = _as_storage(storage_or_dir)
+    fd, tmp_name = tempfile.mkstemp(prefix="snapshare_", suffix=".zip")
+    os.close(fd)
+    target = Path(tmp_name)
 
     used_names: set[str] = set()
     included_files = 0
@@ -264,14 +261,14 @@ def write_photos_zip(
             if not rel_stored:
                 continue
             try:
-                abs_file = safe_media_path(media_dir, rel_stored)
+                data = storage.get_bytes(rel_stored)
             except PermissionError:
                 continue
-            if not abs_file.exists():
+            if data is None:
                 continue
-            arc_base = photo.get("relative_path") or photo.get("original_filename") or abs_file.name
+            arc_base = photo.get("relative_path") or photo.get("original_filename") or Path(rel_stored).name
             arcname = _unique_arcname(arc_base.lstrip("/"), used_names)
-            zf.write(abs_file, arcname=arcname)
+            zf.writestr(arcname, data)
             included_files += 1
 
         if manifest_payload is not None:
@@ -282,17 +279,15 @@ def write_photos_zip(
                 json.dumps(payload, indent=2, ensure_ascii=False),
             )
 
+    if dest_rel_path:
+        storage.put_bytes(dest_rel_path, target.read_bytes(), "application/zip")
+
     return target
 
 
-def delete_photo_files(photo_row: dict, media_dir: Path) -> None:
+def delete_photo_files(photo_row: dict, storage_or_dir: StorageBackend | Path) -> None:
+    storage = _as_storage(storage_or_dir)
     for key in ("original_path", "preview_path", "thumb_path"):
         rel = photo_row.get(key) or ""
-        if not rel:
-            continue
-        try:
-            abs_path = safe_media_path(media_dir, rel)
-            if abs_path.exists():
-                abs_path.unlink()
-        except Exception:
-            pass
+        if rel:
+            storage.delete(rel)

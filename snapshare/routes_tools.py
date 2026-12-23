@@ -22,8 +22,8 @@ def _db():
     return current_app.extensions["snapshare_db"]
 
 
-def _config():
-    return current_app.extensions["snapshare_config"]
+def _storage():
+    return current_app.extensions["snapshare_storage"]
 
 
 def _json_payload() -> dict[str, Any]:
@@ -549,7 +549,7 @@ def api_save_branding():
         try:
             logo_path = save_branding_logo(
                 request.files["logo"].read(),
-                _config().media_dir,
+                _storage(),
                 request.files["logo"].filename,
             )
         except MediaValidationError as exc:

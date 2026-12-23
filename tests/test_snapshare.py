@@ -511,3 +511,157 @@ def test_exif_transpose_media_cleanup_and_path_safety(client, app_ctx):
     assert not qr_file.exists()
     assert db.query_one("SELECT id FROM events WHERE id = ?", (event_id,)) is None
 
+
+def test_supabase_storage_backend_end_to_end(tmp_path: Path, monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+    store: dict[str, bytes] = {}
+    buckets: set[str] = set()
+
+    class MockSupabaseHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def _auth_ok(self) -> bool:
+            return self.headers.get("apikey") == "svc-test-key"
+
+        def do_GET(self):  # noqa: N802
+            if not self._auth_ok():
+                self.send_response(401)
+                self.end_headers()
+                return
+            if self.path.startswith("/storage/v1/bucket/"):
+                name = self.path.split("/storage/v1/bucket/", 1)[1]
+                if name in buckets:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                return
+            if self.path.startswith("/storage/v1/object/"):
+                key = self.path.split("/storage/v1/object/", 1)[1]
+                if key in store:
+                    data = store[key]
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_HEAD(self):  # noqa: N802
+            if self.path.startswith("/storage/v1/object/"):
+                key = self.path.split("/storage/v1/object/", 1)[1]
+                self.send_response(200 if key in store else 404)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):  # noqa: N802
+            if not self._auth_ok():
+                self.send_response(401)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            if self.path == "/storage/v1/bucket":
+                payload = json.loads(body.decode("utf-8"))
+                buckets.add(payload["id"])
+                self.send_response(201)
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
+            if self.path.startswith("/storage/v1/object/"):
+                key = self.path.split("/storage/v1/object/", 1)[1]
+                store[key] = body
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"Key":"ok"}')
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_DELETE(self):  # noqa: N802
+            if self.path.startswith("/storage/v1/object/"):
+                bucket = self.path.split("/storage/v1/object/", 1)[1]
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                for pref in payload.get("prefixes", []):
+                    store.pop(f"{bucket}/{pref}", None)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"[]")
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockSupabaseHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        app = create_app(
+            {
+                "INSTANCE_DIR": tmp_path / "inst_sb",
+                "MEDIA_DIR": tmp_path / "media_sb",
+                "FACE_MODELS_DIR": tmp_path / "no_models",
+                "STUDIO_EMAIL": "sb@snapshare.local",
+                "STUDIO_PASSWORD": "sb-password-123",
+                "SUPABASE_URL": f"http://127.0.0.1:{port}",
+                "SUPABASE_SERVICE_ROLE_KEY": "svc-test-key",
+                "SUPABASE_STORAGE_BUCKET": "snapshare-media",
+            }
+        )
+        c = app.test_client()
+        health = c.get("/api/health").get_json()
+        assert health["ok"] is True
+        assert health["media_storage"]["backend"] == "supabase"
+        assert "snapshare-media" in buckets
+
+        _login(c, email="sb@snapshare.local", password="sb-password-123")
+        ev = c.post("/api/events", json={"title": "Supabase Event"}).get_json()["event"]
+        up = c.post(
+            f"/api/events/{ev['id']}/photos",
+            data={"file": (io.BytesIO(_make_jpeg_bytes()), "cloud.jpg")},
+            content_type="multipart/form-data",
+        )
+        assert up.status_code == 201
+        photo_id = up.get_json()["photo"]["id"]
+
+        # Confirm files stored in Supabase bucket, not local media dir
+        assert any(k.startswith("snapshare-media/originals/") for k in store)
+        assert any(k.startswith("snapshare-media/thumbs/") for k in store)
+
+        # Guest gallery serves photo bytes from Supabase Storage
+        thumb_resp = c.get(f"/api/gallery/{ev['guest_token']}/media/{photo_id}/thumb")
+        assert thumb_resp.status_code == 200
+        assert thumb_resp.mimetype == "image/jpeg"
+
+        # Close event uploads archive ZIP to Supabase Storage and downloads cleanly
+        c.post(f"/api/events/{ev['id']}/close")
+        assert any(k.startswith("snapshare-media/archives/") for k in store)
+        arc_resp = c.get(f"/archive/{ev['archive_token']}/download")
+        assert arc_resp.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(arc_resp.data)) as zf:
+            assert "event-manifest.json" in zf.namelist()
+            assert "cloud.jpg" in zf.namelist()
+
+        # Deleting event removes stored objects from Supabase bucket
+        c.delete(f"/api/events/{ev['id']}")
+        assert not any(k.startswith("snapshare-media/originals/") for k in store)
+    finally:
+        server.shutdown()
+        server.server_close()
+
