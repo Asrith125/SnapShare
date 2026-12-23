@@ -33,21 +33,22 @@ python app.py
 
 Open `http://127.0.0.1:5000` and sign in at `/login` (default local credentials: `studio@snapshare.local` / `snapshare-studio`, configurable via `STUDIO_EMAIL` and `STUDIO_PASSWORD`).
 
-## Free Persistent Hosting (Render Free + Supabase Free — \$0, No Card)
+## Free Cloud Hosting Options (\$0, No Card)
 
-To keep both your **database** and **uploaded photos** permanently across Render restarts/redeploys for free:
+### Option A: Hugging Face Spaces (16 GB RAM, 2 vCPU, Docker — Recommended)
+1. Create a new **Docker Space** (Blank) at `https://huggingface.co/new-space` and connect or push this repo (`Dockerfile` exposes port `7860` with OpenCV YuNet+SFace baked in).
+2. Under **Space Settings → Variables & Secrets**, add your Supabase credentials (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, plus `STUDIO_PASSWORD` and `SECRET_KEY`).
 
-1. Create a free project at **supabase.com** (includes PostgreSQL + 1 GB Storage without a credit card).
-2. Copy the PostgreSQL connection string (`DATABASE_URL`), Project URL (`SUPABASE_URL`), Publishable key (`SUPABASE_PUBLISHABLE_KEY`), and `service_role` key (`SUPABASE_SERVICE_ROLE_KEY`).
-3. Deploy this repository on **Render Free** via [render.yaml](render.yaml), then add those 4 variables in Render Dashboard → **Environment**:
-   - `DATABASE_URL` = Supabase PostgreSQL Transaction Pooler URL
-   - `SUPABASE_URL` = `https://<project-ref>.supabase.co`
-   - `SUPABASE_PUBLISHABLE_KEY` = Supabase `sb_publishable_...` key (enables Supabase Auth + JWKS JWT route protection)
-   - `SUPABASE_SERVICE_ROLE_KEY` = Supabase `service_role` key (SnapShare auto-creates the private `snapshare-media` bucket)
-   - *(Optional)* `STUDIO_ADMIN_EMAILS` = comma-separated photographer emails allowed to sign in as Studio owners via Supabase Auth
-4. Verify `GET /api/health` reports `auth.provider: "supabase"`, `database.backend: "postgresql"`, and `media_storage.backend: "supabase"`.
+### Option B: Instant Live HTTPS Tunnel from Your Laptop (`cloudflared`)
+```powershell
+python -m flask --app wsgi:app run --host 0.0.0.0 --port 5000 --no-reload
+cloudflared tunnel --url http://127.0.0.1:5000
+```
 
-*(Without `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, SnapShare stores photos locally in `MEDIA_DIR`, which resets on Render Free restarts.)*
+### Option C: Render Free + Supabase Free
+See [render.yaml](render.yaml) — add the 4 Supabase environment variables in Render Dashboard → **Environment**.
+
+*(Without `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, SnapShare stores photos locally in `MEDIA_DIR`.)*
 
 ## Pre-Event Readiness Trial
 
