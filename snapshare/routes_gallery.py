@@ -16,6 +16,7 @@ from flask import (
     send_file,
 )
 
+from snapshare.auth import is_supabase_auth_enabled
 from snapshare.db import utc_now_iso
 from snapshare.media_engine import write_photos_zip
 from snapshare.services import get_studio_settings, serialize_photo
@@ -63,6 +64,10 @@ def api_health():
         jsonify(
             {
                 "ok": overall_ok,
+                "auth": {
+                    "provider": "supabase" if is_supabase_auth_enabled() else "local",
+                    "supabase_auth_enabled": is_supabase_auth_enabled(),
+                },
                 "database": {
                     "ok": db_ok,
                     "backend": db.backend,

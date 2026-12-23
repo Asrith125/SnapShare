@@ -38,12 +38,14 @@ Open `http://127.0.0.1:5000` and sign in at `/login` (default local credentials:
 To keep both your **database** and **uploaded photos** permanently across Render restarts/redeploys for free:
 
 1. Create a free project at **supabase.com** (includes PostgreSQL + 1 GB Storage without a credit card).
-2. Copy the PostgreSQL connection string (`DATABASE_URL`), Project URL (`SUPABASE_URL`), and `service_role` key (`SUPABASE_SERVICE_ROLE_KEY`).
-3. Deploy this repository on **Render Free** via [render.yaml](render.yaml), then add those 3 variables in Render Dashboard → **Environment**:
-   - `DATABASE_URL` = Supabase PostgreSQL URL
+2. Copy the PostgreSQL connection string (`DATABASE_URL`), Project URL (`SUPABASE_URL`), Publishable key (`SUPABASE_PUBLISHABLE_KEY`), and `service_role` key (`SUPABASE_SERVICE_ROLE_KEY`).
+3. Deploy this repository on **Render Free** via [render.yaml](render.yaml), then add those 4 variables in Render Dashboard → **Environment**:
+   - `DATABASE_URL` = Supabase PostgreSQL Transaction Pooler URL
    - `SUPABASE_URL` = `https://<project-ref>.supabase.co`
+   - `SUPABASE_PUBLISHABLE_KEY` = Supabase `sb_publishable_...` key (enables Supabase Auth + JWKS JWT route protection)
    - `SUPABASE_SERVICE_ROLE_KEY` = Supabase `service_role` key (SnapShare auto-creates the private `snapshare-media` bucket)
-4. Verify `GET /api/health` reports `database.backend: "postgresql"` and `media_storage.backend: "supabase"`.
+   - *(Optional)* `STUDIO_ADMIN_EMAILS` = comma-separated photographer emails allowed to sign in as Studio owners via Supabase Auth
+4. Verify `GET /api/health` reports `auth.provider: "supabase"`, `database.backend: "postgresql"`, and `media_storage.backend: "supabase"`.
 
 *(Without `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, SnapShare stores photos locally in `MEDIA_DIR`, which resets on Render Free restarts.)*
 

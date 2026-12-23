@@ -7,7 +7,7 @@ from datetime import timedelta
 from flask import Flask, jsonify, render_template, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from snapshare.auth import get_current_user
+from snapshare.auth import apply_auth_cookies, get_current_user
 from snapshare.config import AppConfig, load_config
 from snapshare.db import Database
 from snapshare.face_engine import FaceEngine
@@ -17,6 +17,7 @@ from snapshare.routes_tools import tools_bp
 from snapshare.schema import init_schema
 from snapshare.services import get_studio_settings
 from snapshare.storage import LocalStorage, SupabaseStorage
+from snapshare.supabase_auth import SupabaseAuthClient
 
 
 def create_app(config_overrides: dict | None = None) -> Flask:
@@ -54,20 +55,35 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     else:
         storage = LocalStorage(config.media_dir)
 
+    if config.supabase_auth_enabled:
+        supabase_auth = SupabaseAuthClient(
+            supabase_url=config.supabase_url,
+            publishable_key=config.supabase_publishable_key,
+            service_role_key=config.supabase_service_role_key,
+        )
+    else:
+        supabase_auth = None
+
     app.extensions["snapshare_config"] = config
     app.extensions["snapshare_db"] = db
     app.extensions["snapshare_face_engine"] = face_engine
     app.extensions["snapshare_storage"] = storage
+    app.extensions["snapshare_supabase_auth"] = supabase_auth
 
     app.register_blueprint(studio_bp)
     app.register_blueprint(gallery_bp)
     app.register_blueprint(tools_bp)
+
+    @app.after_request
+    def _commit_auth_cookies(response):
+        return apply_auth_cookies(response)
 
     @app.context_processor
     def inject_globals():
         return {
             "studio": get_studio_settings(db),
             "current_user": get_current_user(),
+            "supabase_auth_enabled": config.supabase_auth_enabled,
         }
 
     @app.errorhandler(404)

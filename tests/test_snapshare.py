@@ -691,3 +691,295 @@ def test_ultra_high_res_jpeg_draft_and_decompression_limit(client):
     miss = client.get("/api/events/999999/sync-manifest")
     assert miss.status_code == 404
 
+
+def test_supabase_auth_jwks_and_protected_routes(tmp_path: Path, monkeypatch):
+    import base64
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+    # Generate real ES256 keypair + JWK
+    priv_key = ec.generate_private_key(ec.SECP256R1())
+    pub_nums = priv_key.public_key().public_numbers()
+
+    def _b64u(n: int) -> str:
+        raw = n.to_bytes(32, "big")
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    kid = "test-es256-kid"
+    jwk_payload = {
+        "keys": [
+            {
+                "kty": "EC",
+                "crv": "P-256",
+                "use": "sig",
+                "alg": "ES256",
+                "kid": kid,
+                "x": _b64u(pub_nums.x),
+                "y": _b64u(pub_nums.y),
+            }
+        ]
+    }
+
+    auth_users: dict[str, dict] = {}
+    refresh_tokens: dict[str, str] = {}
+    port_box: dict[str, int] = {"port": 0}
+
+    def _mint_jwt(uid: str, email: str, exp_offset: int = 3600) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {
+                "sub": uid,
+                "email": email,
+                "aud": "authenticated",
+                "role": "authenticated",
+                "iss": f"http://127.0.0.1:{port_box['port']}/auth/v1",
+                "iat": now,
+                "exp": now + exp_offset,
+            },
+            priv_key,
+            algorithm="ES256",
+            headers={"kid": kid},
+        )
+
+    class MockSupabaseAuthHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/auth/v1/.well-known/jwks.json":
+                body = json.dumps(jwk_payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            if self.path == "/auth/v1/admin/users":
+                email = data["email"].lower()
+                uid = f"uid-{len(auth_users) + 1}"
+                auth_users[email] = {"id": uid, "email": email, "password": data["password"]}
+                resp = json.dumps({"id": uid, "email": email}).encode("utf-8")
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            if self.path == "/auth/v1/token?grant_type=password":
+                email = (data.get("email") or "").lower()
+                u = auth_users.get(email)
+                if not u or u["password"] != data.get("password"):
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"error_description":"Invalid login credentials"}')
+                    return
+                tok = _mint_jwt(u["id"], email)
+                rtok = f"rt-{u['id']}"
+                refresh_tokens[rtok] = email
+                resp = json.dumps(
+                    {
+                        "access_token": tok,
+                        "refresh_token": rtok,
+                        "expires_in": 3600,
+                        "user": {"id": u["id"], "email": email},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            if self.path == "/auth/v1/token?grant_type=refresh_token":
+                rtok = data.get("refresh_token") or ""
+                email = refresh_tokens.get(rtok)
+                if not email or email not in auth_users:
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                u = auth_users[email]
+                tok = _mint_jwt(u["id"], email)
+                resp = json.dumps(
+                    {
+                        "access_token": tok,
+                        "refresh_token": rtok,
+                        "expires_in": 3600,
+                        "user": {"id": u["id"], "email": email},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            if self.path == "/auth/v1/logout":
+                self.send_response(204)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_PUT(self):  # noqa: N802
+            if self.path == "/auth/v1/user":
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                auth_hdr = self.headers.get("Authorization", "")
+                token = auth_hdr.split(" ", 1)[1] if " " in auth_hdr else ""
+                decoded = jwt.decode(token, options={"verify_signature": False})
+                email = decoded["email"].lower()
+                if email in auth_users and "password" in data:
+                    auth_users[email]["password"] = data["password"]
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"email": email}).encode("utf-8"))
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockSupabaseAuthHandler)
+    port_box["port"] = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        app = create_app(
+            {
+                "INSTANCE_DIR": tmp_path / "inst_sa",
+                "MEDIA_DIR": tmp_path / "media_sa",
+                "FACE_MODELS_DIR": tmp_path / "no_models",
+                "STUDIO_EMAIL": "owner@snapshare.local",
+                "STUDIO_PASSWORD": "setup-pass-secret",
+                "SUPABASE_URL": f"http://127.0.0.1:{port_box['port']}",
+                "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_test",
+                "SUPABASE_SERVICE_ROLE_KEY": "sb_secret_test",
+            }
+        )
+        c = app.test_client()
+
+        # 1. Health reports supabase auth enabled
+        health = c.get("/api/health").get_json()
+        assert health["auth"]["provider"] == "supabase"
+        assert health["auth"]["supabase_auth_enabled"] is True
+
+        # 2. Protected routes reject unauthenticated & forged JWTs
+        assert c.get("/studio").status_code == 302
+        assert c.get("/studio/tools").status_code == 302
+        assert c.get("/api/events").status_code == 401
+        assert c.get("/api/tools/overview").status_code == 401
+        assert c.get("/api/auth/session").status_code == 401
+        assert (
+            c.get("/api/events", headers={"Authorization": "Bearer invalid.jwt.token"}).status_code
+            == 401
+        )
+
+        # 3. Signup requires setup passcode for new owner
+        bad_signup = c.post(
+            "/signup",
+            data={
+                "name": "Intruder",
+                "email": "intruder@example.com",
+                "password": "password123",
+                "setup_passcode": "wrong-pass",
+            },
+        )
+        assert bad_signup.status_code == 403
+
+        # Valid signup creates Supabase Auth user, sets HttpOnly cookies, opens /studio
+        ok_signup = c.post(
+            "/signup",
+            data={
+                "name": "Asrith",
+                "email": "asrith@studio.com",
+                "password": "password123",
+                "setup_passcode": "setup-pass-secret",
+            },
+            follow_redirects=False,
+        )
+        assert ok_signup.status_code == 302
+        assert "/studio" in ok_signup.headers["Location"]
+        assert c.get("/studio").status_code == 200
+        assert c.get("/studio/tools").status_code == 200
+        sess_info = c.get("/api/auth/session").get_json()
+        assert sess_info["user"]["email"] == "asrith@studio.com"
+        assert sess_info["user"]["role"] == "owner"
+        assert sess_info["user"]["auth_provider"] == "supabase"
+
+        # 4. Expired access token automatically refreshes via sb-refresh-token cookie
+        expired_tok = _mint_jwt("uid-1", "asrith@studio.com", exp_offset=-30)
+        c.set_cookie("sb-access-token", expired_tok)
+        refreshed_resp = c.get("/api/events")
+        assert refreshed_resp.status_code == 200
+        # New cookie was issued
+        assert c.get_cookie("sb-access-token").value != expired_tok
+
+        # 5. Password update updates Supabase Auth password
+        pw_res = c.post(
+            "/api/tools/account/password",
+            json={"current_password": "password123", "new_password": "new-password-999"},
+        )
+        assert pw_res.status_code == 200
+        assert auth_users["asrith@studio.com"]["password"] == "new-password-999"
+
+        # 6. Owner authorizes a member email; unauthorized user receives 403
+        invite_res = c.post(
+            "/api/tools/studio-users",
+            json={"email": "assistant@studio.com", "name": "Assistant", "role": "member"},
+        )
+        assert invite_res.status_code == 201
+
+        stranger_tok = _mint_jwt("uid-999", "stranger@example.com")
+        stranger_client = app.test_client()
+        assert (
+            stranger_client.get(
+                "/api/events", headers={"Authorization": f"Bearer {stranger_tok}"}
+            ).status_code
+            == 403
+        )
+        assert (
+            stranger_client.get(
+                "/studio", headers={"Authorization": f"Bearer {stranger_tok}"}
+            ).status_code
+            == 403
+        )
+
+        # Invited member accesses /api/events (200) but not owner-only /api/tools/studio-users (403)
+        member_tok = _mint_jwt("uid-2", "assistant@studio.com")
+        member_client = app.test_client()
+        assert (
+            member_client.get(
+                "/api/events", headers={"Authorization": f"Bearer {member_tok}"}
+            ).status_code
+            == 200
+        )
+        assert (
+            member_client.get(
+                "/api/tools/studio-users", headers={"Authorization": f"Bearer {member_tok}"}
+            ).status_code
+            == 403
+        )
+
+        # 7. Callback session exchange & logout clear cookies
+        c.post("/logout")
+        assert c.get("/api/events").status_code == 401
+
+        cb_res = c.post(
+            "/api/auth/session",
+            json={"access_token": _mint_jwt("uid-1", "asrith@studio.com"), "refresh_token": "rt-uid-1"},
+        )
+        assert cb_res.status_code == 200
+        assert c.get("/api/events").status_code == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+

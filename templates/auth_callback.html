@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Verifying Session — {{ studio.studio_name }}{% endblock %}
+{% block content %}
+<div class="container-narrow" style="padding: 3rem 0;">
+  <div class="card" style="max-width:460px; margin:0 auto; text-align:center;">
+    <div class="eyebrow">Supabase Auth</div>
+    <h1 class="page-title" style="font-size:1.45rem;">Completing sign-in</h1>
+    <p id="cb-status" class="muted" style="margin-top:0.5rem;">Verifying your Supabase token...</p>
+    <div style="margin-top:1rem;">
+      <a class="btn btn-outline btn-sm" href="{{ url_for('studio.login') }}">Return to Login</a>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(async function() {
+  const statusEl = document.getElementById("cb-status");
+  const hash = window.location.hash ? window.location.hash.substring(1) : "";
+  const params = new URLSearchParams(hash);
+  const accessToken = params.get("access_token");
+  const refreshToken = params.get("refresh_token") || "";
+  const flowType = params.get("type") || "";
+  const errDesc = params.get("error_description");
+
+  if (errDesc) {
+    statusEl.textContent = errDesc;
+    return;
+  }
+  if (!accessToken) {
+    statusEl.textContent = "No authentication token found in URL. Please sign in again.";
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ access_token: accessToken, refresh_token: refreshToken })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      statusEl.textContent = data.error || "Authorization failed.";
+      return;
+    }
+    window.location.replace(flowType === "recovery" ? "/auth/reset-password" : "/studio");
+  } catch (err) {
+    statusEl.textContent = "Network error while verifying session.";
+  }
+})();
+</script>
+{% endblock %}

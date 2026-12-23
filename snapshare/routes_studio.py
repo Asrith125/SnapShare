@@ -6,9 +6,12 @@ import io
 import os
 from urllib.parse import urlparse
 
+from hmac import compare_digest
+
 from flask import (
     Blueprint,
     current_app,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -18,7 +21,17 @@ from flask import (
 )
 from werkzeug.security import check_password_hash
 
-from snapshare.auth import get_current_user, login_required, login_user, logout_user
+from snapshare.auth import (
+    get_current_user,
+    get_supabase_auth,
+    login_required,
+    login_user,
+    logout_user,
+    queue_supabase_auth_cookies,
+    resolve_authorized_studio_user,
+)
+from snapshare.db import utc_now_iso
+from snapshare.supabase_auth import SupabaseAuthError
 from snapshare.media_engine import (
     MediaValidationError,
     delete_photo_files,
@@ -90,31 +103,290 @@ def index():
 def login():
     db, config, _, _ = _get_deps()
     settings = get_studio_settings(db)
+    supa_auth = get_supabase_auth()
     if get_current_user() is not None:
         return redirect(url_for("studio.studio_dashboard"))
 
     error = None
+    notice = request.args.get("notice", "").strip()
     next_url = request.args.get("next") or request.form.get("next") or ""
     if request.method == "POST":
         email = str(request.form.get("email") or "").strip().lower()
         password = str(request.form.get("password") or "")
-        user = db.query_one("SELECT * FROM users WHERE LOWER(email) = ?", (email,))
-        if user and check_password_hash(user["password_hash"], password):
-            login_user(user)
-            if _is_safe_next_url(next_url):
-                return redirect(next_url)
-            return redirect(url_for("studio.studio_dashboard"))
-        error = "Invalid studio email or password."
+        if supa_auth is not None:
+            try:
+                auth_data = supa_auth.sign_in_with_password(email, password)
+                access_token = str(auth_data.get("access_token") or "")
+                refresh_token = str(auth_data.get("refresh_token") or "")
+                claims = supa_auth.get_claims(access_token)
+                if not claims:
+                    error = "Could not verify Supabase Auth token."
+                else:
+                    user = resolve_authorized_studio_user(
+                        db=db,
+                        config=config,
+                        supabase_uid=str(claims.get("sub") or ""),
+                        email=str(claims.get("email") or email),
+                        claims=claims,
+                    )
+                    if user is None:
+                        error = "Signed in with Supabase, but this email is not authorized for Studio access."
+                        return (
+                            render_template(
+                                "login.html",
+                                studio=settings,
+                                error=error,
+                                notice=notice,
+                                next_url=next_url,
+                                show_demo_hint=False,
+                                demo_email="",
+                                demo_password="",
+                            ),
+                            403,
+                        )
+                    queue_supabase_auth_cookies(access_token, refresh_token)
+                    if _is_safe_next_url(next_url):
+                        return redirect(next_url)
+                    return redirect(url_for("studio.studio_dashboard"))
+            except SupabaseAuthError as exc:
+                error = exc.message
+        else:
+            user = db.query_one("SELECT * FROM users WHERE LOWER(email) = ?", (email,))
+            if user and user.get("password_hash") and check_password_hash(user["password_hash"], password):
+                login_user(user)
+                if _is_safe_next_url(next_url):
+                    return redirect(next_url)
+                return redirect(url_for("studio.studio_dashboard"))
+            error = "Invalid studio email or password."
 
     return render_template(
         "login.html",
         studio=settings,
         error=error,
+        notice=notice,
         next_url=next_url,
-        show_demo_hint=config.expose_demo_login_hint,
+        show_demo_hint=config.expose_demo_login_hint and supa_auth is None,
         demo_email=config.default_studio_email,
         demo_password=config.default_studio_password,
     )
+
+
+@studio_bp.route("/signup", methods=["GET", "POST"])
+def signup():
+    db, config, _, _ = _get_deps()
+    settings = get_studio_settings(db)
+    supa_auth = get_supabase_auth()
+    if supa_auth is None:
+        return redirect(url_for("studio.login"))
+    if get_current_user() is not None:
+        return redirect(url_for("studio.studio_dashboard"))
+
+    error = None
+    notice = None
+    if request.method == "POST":
+        name = str(request.form.get("name") or "").strip() or "Studio Photographer"
+        email = str(request.form.get("email") or "").strip().lower()
+        password = str(request.form.get("password") or "")
+        setup_passcode = str(request.form.get("setup_passcode") or "")
+
+        if not email or len(password) < 8:
+            error = "Enter a valid email and a password of at least 8 characters."
+        else:
+            is_preauthorized_admin = email in set(config.studio_admin_emails)
+            is_invited_member = bool(
+                db.query_one(
+                    "SELECT id FROM team_members WHERE LOWER(email) = ? AND active = 1",
+                    (email,),
+                )
+            )
+            is_existing_user = bool(
+                db.query_one("SELECT id FROM users WHERE LOWER(email) = ?", (email,))
+            )
+            has_valid_passcode = bool(
+                setup_passcode and compare_digest(setup_passcode, config.default_studio_password)
+            )
+
+            if not (is_preauthorized_admin or is_invited_member or is_existing_user or has_valid_passcode):
+                return (
+                    render_template(
+                        "signup.html",
+                        studio=settings,
+                        error="Valid Studio Setup Password (STUDIO_PASSWORD) or invited email is required.",
+                        notice=None,
+                    ),
+                    403,
+                )
+
+            role_for_user = "owner" if (is_preauthorized_admin or has_valid_passcode) else "member"
+            try:
+                if config.supabase_service_role_key:
+                    created = supa_auth.admin_create_user(email, password, name=name)
+                    uid = str(created.get("id") or "")
+                    session_data = supa_auth.sign_in_with_password(email, password)
+                else:
+                    redirect_url = f"{_public_base_url()}/auth/callback"
+                    signup_resp = supa_auth.sign_up(
+                        email,
+                        password,
+                        name=name,
+                        email_redirect_to=redirect_url,
+                    )
+                    uid = str((signup_resp.get("user") or {}).get("id") or "")
+                    session_data = signup_resp if signup_resp.get("access_token") else {}
+
+                existing = db.query_one("SELECT id FROM users WHERE LOWER(email) = ?", (email,))
+                if existing:
+                    db.execute(
+                        "UPDATE users SET name = ?, role = ?, supabase_uid = COALESCE(NULLIF(?, ''), supabase_uid) WHERE id = ?",
+                        (name, role_for_user, uid, int(existing["id"])),
+                    )
+                else:
+                    db.insert(
+                        """
+                        INSERT INTO users (email, name, password_hash, role, supabase_uid, created_at)
+                        VALUES (?, ?, '', ?, ?, ?)
+                        """,
+                        (email, name, role_for_user, uid or None, utc_now_iso()),
+                    )
+
+                access_token = str(session_data.get("access_token") or "")
+                refresh_token = str(session_data.get("refresh_token") or "")
+                if access_token:
+                    queue_supabase_auth_cookies(access_token, refresh_token)
+                    return redirect(url_for("studio.studio_dashboard"))
+
+                notice = "Account created in Supabase Auth. Check your email to confirm, then sign in."
+            except SupabaseAuthError as exc:
+                error = exc.message
+
+    return render_template("signup.html", studio=settings, error=error, notice=notice)
+
+
+@studio_bp.route("/auth/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    db, _, _, _ = _get_deps()
+    settings = get_studio_settings(db)
+    supa_auth = get_supabase_auth()
+    if supa_auth is None:
+        return redirect(url_for("studio.login"))
+
+    error = None
+    notice = None
+    if request.method == "POST":
+        email = str(request.form.get("email") or "").strip().lower()
+        if not email:
+            error = "Enter your Studio email address."
+        else:
+            try:
+                supa_auth.send_password_recovery(
+                    email,
+                    redirect_to=f"{_public_base_url()}/auth/callback",
+                )
+                notice = "If that account exists in Supabase Auth, a password recovery email was sent."
+            except SupabaseAuthError as exc:
+                error = exc.message
+    return render_template("forgot_password.html", studio=settings, error=error, notice=notice)
+
+
+@studio_bp.get("/auth/callback")
+def auth_callback():
+    db, config, _, _ = _get_deps()
+    settings = get_studio_settings(db)
+    supa_auth = get_supabase_auth()
+    if supa_auth is None:
+        return redirect(url_for("studio.login"))
+
+    code = request.args.get("code", "").strip()
+    flow_type = request.args.get("type", "").strip()
+    if code:
+        try:
+            session_data = supa_auth.exchange_pkce_code(code)
+            access_token = str(session_data.get("access_token") or "")
+            refresh_token = str(session_data.get("refresh_token") or "")
+            claims = supa_auth.get_claims(access_token)
+            if claims:
+                user = resolve_authorized_studio_user(
+                    db=db,
+                    config=config,
+                    supabase_uid=str(claims.get("sub") or ""),
+                    email=str(claims.get("email") or ""),
+                    claims=claims,
+                )
+                if user:
+                    queue_supabase_auth_cookies(access_token, refresh_token)
+                    if flow_type == "recovery":
+                        return redirect(url_for("studio.reset_password_page"))
+                    return redirect(url_for("studio.studio_dashboard"))
+            return redirect(url_for("studio.login", notice="Email verified. Sign in if authorized."))
+        except SupabaseAuthError:
+            return redirect(url_for("studio.login", notice="Verification link expired or invalid."))
+
+    return render_template("auth_callback.html", studio=settings)
+
+
+@studio_bp.post("/api/auth/session")
+def api_exchange_session():
+    db, config, _, _ = _get_deps()
+    supa_auth = get_supabase_auth()
+    if supa_auth is None:
+        return jsonify({"error": "Supabase Auth is not enabled."}), 400
+
+    payload = request.get_json(silent=True) or {}
+    access_token = str(payload.get("access_token") or "").strip()
+    refresh_token = str(payload.get("refresh_token") or "").strip()
+    if not access_token:
+        return jsonify({"error": "Missing access_token."}), 400
+
+    try:
+        claims = supa_auth.get_claims(access_token)
+    except Exception:
+        claims = None
+    if not claims:
+        return jsonify({"error": "Invalid or expired Supabase token."}), 401
+
+    user = resolve_authorized_studio_user(
+        db=db,
+        config=config,
+        supabase_uid=str(claims.get("sub") or ""),
+        email=str(claims.get("email") or ""),
+        claims=claims,
+    )
+    if user is None:
+        return jsonify({"error": "Your Supabase account is not authorized for this Studio workspace."}), 403
+
+    queue_supabase_auth_cookies(access_token, refresh_token)
+    return jsonify({"authenticated": True, "user": user})
+
+
+@studio_bp.get("/api/auth/session")
+@login_required
+def api_get_session():
+    return jsonify({"authenticated": True, "user": get_current_user()})
+
+
+@studio_bp.route("/auth/reset-password", methods=["GET", "POST"])
+@login_required
+def reset_password_page():
+    db, _, _, _ = _get_deps()
+    settings = get_studio_settings(db)
+    supa_auth = get_supabase_auth()
+    if supa_auth is None:
+        return redirect(url_for("studio.studio_tools"))
+
+    error = None
+    if request.method == "POST":
+        new_pw = str(request.form.get("new_password") or "")
+        if len(new_pw) < 8:
+            error = "Password must be at least 8 characters."
+        else:
+            token = getattr(g, "supabase_access_token", "")
+            try:
+                supa_auth.update_password(token, new_pw)
+                return redirect(url_for("studio.studio_dashboard"))
+            except SupabaseAuthError as exc:
+                error = exc.message
+
+    return render_template("reset_password.html", studio=settings, error=error)
 
 
 @studio_bp.post("/logout")

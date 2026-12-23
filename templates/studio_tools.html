@@ -298,14 +298,41 @@
           </ul>
         </div>
       </div>
-      <div class="card">
-        <div class="eyebrow">Security</div>
-        <h2 style="margin:0.2rem 0 0.75rem; font-size:1.15rem;">Update Studio Password</h2>
-        <form id="password-form" class="form-grid" style="grid-template-columns:1fr;">
-          <div class="field"><label>Current password</label><input class="input" name="current_password" type="password" required></div>
-          <div class="field"><label>New password (min 8 chars)</label><input class="input" name="new_password" type="password" minlength="8" required></div>
-          <button type="submit" class="btn btn-primary">Update Password</button>
-        </form>
+      <div style="display:flex; flex-direction:column; gap:1rem;">
+        <div class="card">
+          <div class="eyebrow">Security</div>
+          <h2 style="margin:0.2rem 0 0.75rem; font-size:1.15rem;">Update Studio Password</h2>
+          <form id="password-form" class="form-grid" style="grid-template-columns:1fr;">
+            <div class="field"><label>Current password</label><input class="input" name="current_password" type="password" required></div>
+            <div class="field"><label>New password (min 8 chars)</label><input class="input" name="new_password" type="password" minlength="8" required></div>
+            <button type="submit" class="btn btn-primary">Update Password</button>
+          </form>
+        </div>
+
+        {% if current_user and current_user.role == 'owner' %}
+        <div class="card">
+          <div class="eyebrow">Protected Route Access</div>
+          <h2 style="margin:0.2rem 0 0.35rem; font-size:1.15rem;">Authorized Studio Accounts</h2>
+          <p class="muted" style="margin-top:0; font-size:0.84rem;">
+            Only emails listed here (or in <code>STUDIO_ADMIN_EMAILS</code>) can access protected Studio routes when signing in with Supabase Auth.
+          </p>
+          <form id="studio-user-form" class="form-grid" style="margin-bottom:0.85rem;">
+            <div class="field"><label>Email *</label><input class="input" name="email" type="email" required></div>
+            <div class="field"><label>Name</label><input class="input" name="name" placeholder="Photographer"></div>
+            <div class="field">
+              <label>Role</label>
+              <select class="select" name="role">
+                <option value="member">Member (Events &amp; Tools)</option>
+                <option value="owner">Owner (Full Studio Admin)</option>
+              </select>
+            </div>
+            <div style="grid-column:1 / -1;">
+              <button type="submit" class="btn btn-outline btn-sm">Authorize Email</button>
+            </div>
+          </form>
+          <div id="studio-users-list" style="display:flex; flex-direction:column; gap:0.45rem;"></div>
+        </div>
+        {% endif %}
       </div>
     </div>
   </section>

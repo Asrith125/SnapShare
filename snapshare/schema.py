@@ -23,8 +23,9 @@ def init_schema(db: Database, config: AppConfig) -> None:
             id {pk},
             email TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
+            password_hash TEXT NOT NULL DEFAULT '',
             role TEXT NOT NULL DEFAULT 'owner',
+            supabase_uid TEXT UNIQUE,
             created_at TEXT NOT NULL
         )
         """,
@@ -252,6 +253,9 @@ def init_schema(db: Database, config: AppConfig) -> None:
         """,
     ]
     if db.backend == "postgresql":
+        statements.append(
+            "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS supabase_uid TEXT UNIQUE"
+        )
         for tbl in (
             "users",
             "studio_settings",
@@ -269,6 +273,14 @@ def init_schema(db: Database, config: AppConfig) -> None:
             statements.append(f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY")
             statements.append(f"REVOKE ALL ON TABLE public.{tbl} FROM anon, authenticated")
     db.executescript(statements)
+
+    if db.backend == "sqlite":
+        cols = {r["name"] for r in db.query_all("PRAGMA table_info(users)")}
+        if "supabase_uid" not in cols:
+            db.execute("ALTER TABLE users ADD COLUMN supabase_uid TEXT")
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_supabase_uid ON users (supabase_uid)"
+            )
 
     now = utc_now_iso()
     user_count_row = db.query_one("SELECT COUNT(*) AS cnt FROM users")

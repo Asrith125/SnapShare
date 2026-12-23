@@ -60,6 +60,12 @@ class AppConfig:
     supabase_url: str
     supabase_service_role_key: str
     supabase_storage_bucket: str
+    supabase_publishable_key: str
+    studio_admin_emails: tuple[str, ...]
+
+    @property
+    def supabase_auth_enabled(self) -> bool:
+        return bool(self.supabase_url and self.supabase_publishable_key)
 
 
 def load_config(overrides: dict | None = None) -> AppConfig:
@@ -145,4 +151,37 @@ def load_config(overrides: dict | None = None) -> AppConfig:
             )
         ).strip()
         or "snapshare-media",
+        supabase_publishable_key=str(
+            overrides.get(
+                "SUPABASE_PUBLISHABLE_KEY",
+                os.environ.get(
+                    "SUPABASE_PUBLISHABLE_KEY",
+                    os.environ.get("SUPABASE_ANON_KEY", ""),
+                ),
+            )
+        ).strip(),
+        studio_admin_emails=tuple(
+            sorted(
+                {
+                    e.strip().lower()
+                    for e in (
+                        str(
+                            overrides.get(
+                                "STUDIO_ADMIN_EMAILS",
+                                os.environ.get("STUDIO_ADMIN_EMAILS", ""),
+                            )
+                        ).split(",")
+                        + [
+                            str(
+                                overrides.get(
+                                    "STUDIO_EMAIL",
+                                    os.environ.get("STUDIO_EMAIL", "studio@snapshare.local"),
+                                )
+                            ).strip().lower()
+                        ]
+                    )
+                    if e.strip()
+                }
+            )
+        ),
     )

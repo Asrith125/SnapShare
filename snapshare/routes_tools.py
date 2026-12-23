@@ -9,10 +9,17 @@ from typing import Any
 from flask import Blueprint, current_app, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from snapshare.auth import get_current_user, login_required
+from snapshare.auth import (
+    get_current_user,
+    get_supabase_auth,
+    login_required,
+    owner_required,
+    queue_supabase_auth_cookies,
+)
 from snapshare.db import utc_now_iso
 from snapshare.media_engine import MediaValidationError, save_branding_logo
 from snapshare.services import get_studio_settings, serialize_photo
+from snapshare.supabase_auth import SupabaseAuthError
 
 
 tools_bp = Blueprint("tools", __name__)
@@ -784,7 +791,7 @@ def api_delete_review(item_id: int):
     return _delete_by_id("reviews", item_id)
 
 
-# --- Account Password Update ---
+# --- Account Password & Authorized Studio Users ---
 
 
 @tools_bp.post("/api/tools/account/password")
@@ -798,11 +805,83 @@ def api_update_password():
     new_pw = str(p.get("new_password") or "")
     if len(new_pw) < 8:
         return jsonify({"error": "New password must be at least 8 characters."}), 400
+
+    supa_auth = get_supabase_auth()
+    if supa_auth is not None and user.get("auth_provider") == "supabase":
+        try:
+            verified = supa_auth.sign_in_with_password(user["email"], current_pw)
+            fresh_token = str(verified.get("access_token") or "")
+            supa_auth.update_password(fresh_token, new_pw)
+            queue_supabase_auth_cookies(
+                fresh_token,
+                str(verified.get("refresh_token") or ""),
+            )
+            return jsonify({"updated": True, "provider": "supabase"})
+        except SupabaseAuthError as exc:
+            return jsonify({"error": exc.message}), 400
+
     full_user = db.query_one("SELECT * FROM users WHERE id = ?", (int(user["id"]),))
-    if not full_user or not check_password_hash(full_user["password_hash"], current_pw):
+    if not full_user or not full_user.get("password_hash") or not check_password_hash(full_user["password_hash"], current_pw):
         return jsonify({"error": "Current password is incorrect."}), 400
     db.execute(
         "UPDATE users SET password_hash = ? WHERE id = ?",
         (generate_password_hash(new_pw), int(user["id"])),
     )
-    return jsonify({"updated": True})
+    return jsonify({"updated": True, "provider": "local"})
+
+
+@tools_bp.get("/api/tools/studio-users")
+@owner_required
+def api_list_studio_users():
+    rows = _db().query_all(
+        "SELECT id, email, name, role, supabase_uid, created_at FROM users ORDER BY id ASC"
+    )
+    return jsonify({"users": rows})
+
+
+@tools_bp.post("/api/tools/studio-users")
+@owner_required
+def api_invite_studio_user():
+    db = _db()
+    p = _json_payload()
+    email = str(p.get("email") or "").strip().lower()
+    name = str(p.get("name") or "").strip() or (email.split("@")[0] if email else "")
+    role = str(p.get("role") or "member").strip().lower()
+    if role not in ("owner", "member"):
+        role = "member"
+    if not email or "@" not in email:
+        return jsonify({"error": "Valid email is required."}), 400
+
+    existing = db.query_one("SELECT id FROM users WHERE LOWER(email) = ?", (email,))
+    if existing:
+        db.execute(
+            "UPDATE users SET name = ?, role = ? WHERE id = ?",
+            (name, role, int(existing["id"])),
+        )
+        row = db.query_one(
+            "SELECT id, email, name, role, supabase_uid, created_at FROM users WHERE id = ?",
+            (int(existing["id"]),),
+        )
+        return jsonify({"user": row}), 200
+
+    new_id = db.insert(
+        """
+        INSERT INTO users (email, name, password_hash, role, created_at)
+        VALUES (?, ?, '', ?, ?)
+        """,
+        (email, name, role, utc_now_iso()),
+    )
+    row = db.query_one(
+        "SELECT id, email, name, role, supabase_uid, created_at FROM users WHERE id = ?",
+        (new_id,),
+    )
+    return jsonify({"user": row}), 201
+
+
+@tools_bp.delete("/api/tools/studio-users/<int:user_id>")
+@owner_required
+def api_remove_studio_user(user_id: int):
+    me = get_current_user()
+    if me and int(me["id"]) == user_id:
+        return jsonify({"error": "You cannot remove your own currently signed-in account."}), 400
+    return _delete_by_id("users", user_id)

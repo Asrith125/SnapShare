@@ -30,7 +30,10 @@
       const panel = el("tab-" + btn.dataset.tab);
       if (panel) panel.style.display = "block";
       if (btn.dataset.tab === "branding") loadPortfolioPhotos();
-      if (btn.dataset.tab === "readiness") loadHealth();
+      if (btn.dataset.tab === "readiness") {
+        loadHealth();
+        loadStudioUsers();
+      }
     });
   });
 
@@ -592,12 +595,14 @@
     try {
       const d = await api("/api/health");
       const ms = d.media_storage || {};
+      const authInfo = d.auth || {};
       const storageDetail =
         ms.backend === "supabase"
           ? `Supabase bucket <code>${esc(ms.bucket || "")}</code>`
           : `<code>${esc(ms.path || "")}</code> (${ms.free_mb || 0} MB free)`;
       box.innerHTML = `
         <div style="display:flex; flex-direction:column; gap:0.5rem; color:var(--ink);">
+          <div><strong>Authentication:</strong> <span class="badge badge-ok">${esc(authInfo.provider || "local")}</span></div>
           <div><strong>Database:</strong> <span class="badge ${d.database.ok ? "badge-ok" : "badge-danger"}">${esc(d.database.backend)} (${d.database.ok ? "Connected" : "Error"})</span></div>
           <div><strong>Media storage (${esc(ms.backend || "local")}):</strong> <span class="badge ${ms.ok ? "badge-ok" : "badge-danger"}">${ms.ok ? "Ready" : "Error"}</span> ${storageDetail}</div>
           <div><strong>AI Face models:</strong> <span class="badge ${d.face_models.available ? "badge-ok" : "badge-warn"}">${esc(d.face_models.engine)}</span></div>
@@ -609,6 +614,60 @@
       box.textContent = "Health check failed: " + err.message;
     }
   }
+
+  async function loadStudioUsers() {
+    const list = el("studio-users-list");
+    if (!list) return;
+    try {
+      const d = await api("/api/tools/studio-users");
+      list.innerHTML = (d.users || [])
+        .map(
+          (u) => `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding:0.45rem 0.65rem; border:1px solid var(--border); border-radius:8px; font-size:0.84rem;">
+          <div>
+            <strong>${esc(u.email)}</strong>
+            <span class="badge">${esc(u.role)}</span>
+            ${u.supabase_uid ? '<span class="badge badge-ok">Supabase linked</span>' : ""}
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" data-del-studio-user="${u.id}">Remove</button>
+        </div>
+      `
+        )
+        .join("");
+
+      list.querySelectorAll("[data-del-studio-user]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await api("/api/tools/studio-users/" + btn.dataset.delStudioUser, {
+              method: "DELETE",
+            });
+            await loadStudioUsers();
+            window.SnapToast("Studio account removed.");
+          } catch (err) {
+            window.SnapToast(err.message, true);
+          }
+        });
+      });
+    } catch (_) {
+      // Non-owners don't load studio-users management
+    }
+  }
+
+  el("studio-user-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/tools/studio-users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())),
+      });
+      e.target.reset();
+      await loadStudioUsers();
+      window.SnapToast("Authorized Studio account saved.");
+    } catch (err) {
+      window.SnapToast(err.message, true);
+    }
+  });
 
   el("password-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
