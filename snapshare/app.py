@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from datetime import timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from snapshare.routes_studio import studio_bp
 from snapshare.routes_tools import tools_bp
 from snapshare.schema import init_schema
 from snapshare.services import get_studio_settings
-from snapshare.storage import LocalStorage, SupabaseStorage
+from snapshare.storage import LocalStorage, S3Storage, SupabaseStorage
 from snapshare.supabase_auth import SupabaseAuthClient
 
 
@@ -69,7 +70,18 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         match_threshold=config.face_match_threshold,
     )
 
-    if config.supabase_url and config.supabase_service_role_key:
+    if config.s3_storage_enabled:
+        storage = S3Storage(
+            endpoint_url=config.s3_endpoint,
+            bucket=config.s3_bucket,
+            access_key_id=config.s3_access_key_id,
+            secret_access_key=config.s3_secret_access_key,
+            region=config.s3_region,
+            key_prefix=config.s3_key_prefix,
+            presigned_redirects=config.s3_presigned_redirects,
+            fallback_local=LocalStorage(config.media_dir),
+        )
+    elif config.supabase_url and config.supabase_service_role_key:
         storage = SupabaseStorage(
             supabase_url=config.supabase_url,
             service_role_key=config.supabase_service_role_key,
@@ -77,6 +89,12 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         )
     else:
         storage = LocalStorage(config.media_dir)
+
+    face_executor = (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="snapshare-faces")
+        if config.async_face_indexing
+        else None
+    )
 
     if config.supabase_auth_enabled:
         supabase_auth = SupabaseAuthClient(
@@ -91,6 +109,7 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     app.extensions["snapshare_db"] = db
     app.extensions["snapshare_db_init_error"] = db_init_error
     app.extensions["snapshare_face_engine"] = face_engine
+    app.extensions["snapshare_face_executor"] = face_executor
     app.extensions["snapshare_storage"] = storage
     app.extensions["snapshare_supabase_auth"] = supabase_auth
 

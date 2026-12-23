@@ -10,7 +10,7 @@ import re
 import tempfile
 import uuid
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
@@ -46,6 +46,7 @@ class ProcessedPhoto:
     thumb_rel_path: str
     safe_relative_path: str
     safe_filename: str
+    preview_bytes: bytes = field(default=b"", repr=False)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -183,6 +184,7 @@ def process_and_store_jpeg(
         thumb_rel_path=thumb_rel,
         safe_relative_path=safe_rel,
         safe_filename=safe_name,
+        preview_bytes=preview_bytes,
     )
 
 

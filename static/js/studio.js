@@ -15,6 +15,8 @@
   let photoFilter = "all";
   let photoSearch = "";
   let selectedPhotoIds = new Set();
+  let faceModelsAvailable = false;
+  let pendingFaceTimer = null;
 
   const el = (id) => document.getElementById(id);
 
@@ -274,6 +276,8 @@
         const starCls = p.in_portfolio ? "btn-accent" : "btn-outline";
         const faceBadge = p.face_indexed
           ? `<span class="badge">${p.face_count} face${p.face_count === 1 ? "" : "s"}</span>`
+          : faceModelsAvailable
+          ? '<span class="badge badge-warn">Indexing faces...</span>'
           : '<span class="badge">No face index</span>';
         const isSel = selectedPhotoIds.has(p.id);
         return `
@@ -407,6 +411,7 @@
       return;
     }
     const data = await res.json();
+    faceModelsAvailable = Boolean(data.face_status && data.face_status.available);
     const idx = events.findIndex((e) => Number(e.id) === Number(eventId));
     if (idx >= 0) events[idx] = data.event;
     else events.unshift(data.event);
@@ -416,6 +421,18 @@
     renderPhotoGrid();
     if (!skipSyncReset) {
       await syncEngine.setEvent(eventId);
+    }
+
+    if (pendingFaceTimer) {
+      clearTimeout(pendingFaceTimer);
+      pendingFaceTimer = null;
+    }
+    if (faceModelsAvailable && activePhotos.some((p) => !p.face_indexed)) {
+      pendingFaceTimer = setTimeout(() => {
+        if (Number(activeEventId) === Number(eventId)) {
+          loadEventDetail(eventId, true);
+        }
+      }, 2500);
     }
   }
 
@@ -785,6 +802,24 @@
     el("qr-poster-modal").classList.add("open");
   });
   el("btn-print-qr-poster")?.addEventListener("click", () => window.print());
+
+  // Fast HD Web Sync Toggle
+  const fastHdCheckbox = el("toggle-sync-fast-hd");
+  if (fastHdCheckbox) {
+    const savedFast = localStorage.getItem("snapshare_fast_hd") === "1";
+    fastHdCheckbox.checked = savedFast;
+    syncEngine.setFastHdMode(savedFast);
+    fastHdCheckbox.addEventListener("change", (e) => {
+      const enabled = Boolean(e.target.checked);
+      localStorage.setItem("snapshare_fast_hd", enabled ? "1" : "0");
+      syncEngine.setFastHdMode(enabled);
+      window.SnapToast(
+        enabled
+          ? "Fast HD Web Sync enabled (resizes large JPGs before upload)."
+          : "Fast HD Web Sync disabled (uploads original files)."
+      );
+    });
+  }
 
   // Initial load
   if (!syncEngine.supportsDirectoryPicker()) {

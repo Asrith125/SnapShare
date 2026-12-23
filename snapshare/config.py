@@ -61,11 +61,28 @@ class AppConfig:
     supabase_service_role_key: str
     supabase_storage_bucket: str
     supabase_publishable_key: str
+    s3_endpoint: str
+    s3_bucket: str
+    s3_region: str
+    s3_access_key_id: str
+    s3_secret_access_key: str
+    s3_key_prefix: str
+    s3_presigned_redirects: bool
+    async_face_indexing: bool
     studio_admin_emails: tuple[str, ...]
 
     @property
     def supabase_auth_enabled(self) -> bool:
         return bool(self.supabase_url and self.supabase_publishable_key)
+
+    @property
+    def s3_storage_enabled(self) -> bool:
+        return bool(
+            self.s3_endpoint
+            and self.s3_bucket
+            and self.s3_access_key_id
+            and self.s3_secret_access_key
+        )
 
 
 def load_config(overrides: dict | None = None) -> AppConfig:
@@ -165,6 +182,54 @@ def load_config(overrides: dict | None = None) -> AppConfig:
                 ),
             )
         ).strip(),
+        s3_endpoint=str(
+            overrides.get(
+                "S3_ENDPOINT",
+                os.environ.get("S3_ENDPOINT") or os.environ.get("AWS_ENDPOINT_URL", ""),
+            )
+        ).strip(),
+        s3_bucket=str(
+            overrides.get(
+                "S3_BUCKET",
+                os.environ.get("S3_BUCKET") or os.environ.get("AWS_S3_BUCKET_NAME", ""),
+            )
+        ).strip(),
+        s3_region=str(
+            overrides.get(
+                "S3_REGION",
+                os.environ.get("S3_REGION") or os.environ.get("AWS_DEFAULT_REGION", "auto"),
+            )
+        ).strip()
+        or "auto",
+        s3_access_key_id=str(
+            overrides.get(
+                "S3_ACCESS_KEY_ID",
+                os.environ.get("S3_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID", ""),
+            )
+        ).strip(),
+        s3_secret_access_key=str(
+            overrides.get(
+                "S3_SECRET_ACCESS_KEY",
+                os.environ.get("S3_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY", ""),
+            )
+        ).strip(),
+        s3_key_prefix=str(
+            overrides.get("S3_KEY_PREFIX", os.environ.get("S3_KEY_PREFIX", ""))
+        ).strip(),
+        s3_presigned_redirects=str(
+            overrides.get(
+                "S3_PRESIGNED_REDIRECTS",
+                os.environ.get("S3_PRESIGNED_REDIRECTS", "1"),
+            )
+        ).strip().lower()
+        not in ("0", "false", "no"),
+        async_face_indexing=str(
+            overrides.get(
+                "ASYNC_FACE_INDEXING",
+                os.environ.get("ASYNC_FACE_INDEXING", "1" if is_hosted else "0"),
+            )
+        ).strip().lower()
+        in ("1", "true", "yes"),
         studio_admin_emails=tuple(
             sorted(
                 {

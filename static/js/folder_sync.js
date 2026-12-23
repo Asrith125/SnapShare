@@ -126,6 +126,7 @@
       this.folderName = "";
       this.running = false;
       this.scanning = false;
+      this.fastHdMode = false;
       this.timer = null;
       this.fileStates = new Map();
       this.feed = [];
@@ -140,6 +141,58 @@
 
     supportsDirectoryPicker() {
       return typeof global.showDirectoryPicker === "function";
+    }
+
+    setFastHdMode(enabled) {
+      this.fastHdMode = Boolean(enabled);
+    }
+
+    _loadFastCache() {
+      if (!this.eventId) return {};
+      try {
+        return JSON.parse(global.localStorage.getItem("snapshare_fast_cache_" + this.eventId) || "{}") || {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    _saveFastCache(map) {
+      if (!this.eventId) return;
+      try {
+        global.localStorage.setItem("snapshare_fast_cache_" + this.eventId, JSON.stringify(map));
+      } catch (_) {
+        // Ignore storage quota errors
+      }
+    }
+
+    async _maybeOptimizeJpeg(file) {
+      if (!this.fastHdMode || file.size <= 2 * 1024 * 1024 || typeof global.createImageBitmap !== "function") {
+        return { uploadBlob: file, resized: false };
+      }
+      try {
+        const bmp = await global.createImageBitmap(file);
+        const longest = Math.max(bmp.width, bmp.height);
+        if (longest <= 3000) {
+          bmp.close();
+          return { uploadBlob: file, resized: false };
+        }
+        const scale = 3000 / longest;
+        const w = Math.max(1, Math.round(bmp.width * scale));
+        const h = Math.max(1, Math.round(bmp.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(bmp, 0, 0, w, h);
+        bmp.close();
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+        if (blob && blob.size > 0 && blob.size < file.size) {
+          return { uploadBlob: blob, resized: true };
+        }
+      } catch (_) {
+        // Fall back to original bytes gracefully
+      }
+      return { uploadBlob: file, resized: false };
     }
 
     _emitState(extra) {
@@ -343,71 +396,15 @@
         this._emitState();
 
         if (readyQueue.length > 0) {
-          const manifest = await this._fetchServerManifest();
-          const publishedHashes = new Set();
-          const publishedRelSize = new Map();
-          for (const p of manifest.published || []) {
-            if (p.file_hash) publishedHashes.add(p.file_hash);
-            if (p.relative_path) {
-              publishedRelSize.set(p.relative_path, Number(p.file_size || 0));
-            }
-          }
-
-          let uploadedInPass = 0;
-          for (const entry of readyQueue) {
-            if (!this.running && readyQueue.length > 1) break;
-            const { item, file, state } = entry;
-
-            try {
-              const hash = await sha256Hex(file);
-              const alreadyOnServer = hash
-                ? publishedHashes.has(hash)
-                : publishedRelSize.get(item.relativePath) === file.size;
-
-              if (alreadyOnServer) {
-                state.status = "skipped";
-                this.stats.skipped += 1;
-                this._logFeed(item.relativePath, "Verified existing", "Already published in gallery");
-                this._emitState();
-                continue;
-              }
-
-              const fd = new FormData();
-              fd.append("file", file, item.name);
-              fd.append("relative_path", item.relativePath);
-              fd.append("source", "folder_sync");
-              fd.append("folder_hint", this.folderName);
-
-              const upRes = await fetch("/api/events/" + this.eventId + "/photos", {
-                method: "POST",
-                body: fd,
-              });
-              const upData = await upRes.json();
-              if (!upRes.ok || !upData.verified) {
-                throw new Error(upData.error || "Server verification failed");
-              }
-
-              state.status = "verified";
-              if (upData.duplicate) {
-                this.stats.skipped += 1;
-                this._logFeed(item.relativePath, "Verified duplicate", "Already published on server");
-              } else {
-                this.stats.uploaded += 1;
-                uploadedInPass += 1;
-                this._logFeed(item.relativePath, "Published & verified", "Live in guest gallery");
-              }
-              if (hash) publishedHashes.add(hash);
-            } catch (err) {
-              state.status = "error";
-              this.stats.errors += 1;
-              this._logFeed(item.relativePath, "Error", err.message || "Upload failed");
-            }
-            this._emitState();
-          }
-
-          if (uploadedInPass > 0 && typeof this.cb.onPhotosPublished === "function") {
-            this.cb.onPhotosPublished(uploadedInPass);
-          }
+          await this._uploadBatch(
+            readyQueue.map((entry) => ({
+              relativePath: entry.item.relativePath,
+              name: entry.item.name,
+              file: entry.file,
+              state: entry.state,
+            })),
+            true
+          );
         }
       } catch (err) {
         if (err && err.status === 404) {
@@ -415,7 +412,7 @@
           this._logFeed(
             this.folderName || "Sync",
             "Event missing (404)",
-            "Event not found on server — refresh Studio (check persistent DB if on Render Free)"
+            "Event not found on server — refresh Studio events list"
           );
           if (typeof this.cb.onEventMissing === "function") {
             this.cb.onEventMissing(this.eventId);
@@ -432,57 +429,122 @@
       }
     }
 
+    async _uploadBatch(items, stopWhenPaused) {
+      const manifest = await this._fetchServerManifest();
+      const publishedHashes = new Set();
+      const publishedRelSize = new Map();
+      const publishedRelPaths = new Set();
+      for (const p of manifest.published || []) {
+        if (p.file_hash) publishedHashes.add(p.file_hash);
+        if (p.relative_path) {
+          publishedRelSize.set(p.relative_path, Number(p.file_size || 0));
+          publishedRelPaths.add(p.relative_path);
+        }
+      }
+
+      const fastCache = this._loadFastCache();
+      let fastCacheDirty = false;
+      let uploadedInPass = 0;
+      let queueCursor = 0;
+      const concurrency = Math.min(2, items.length);
+
+      const uploadWorker = async () => {
+        while (queueCursor < items.length) {
+          if (stopWhenPaused && !this.running && items.length > 1) break;
+          const entry = items[queueCursor++];
+          const { file, relativePath, name, state } = entry;
+
+          try {
+            const fileSig = `${file.size}:${file.lastModified}`;
+            const fastMatched =
+              this.fastHdMode &&
+              fastCache[relativePath] === fileSig &&
+              publishedRelPaths.has(relativePath);
+
+            const hash = fastMatched ? null : await sha256Hex(file);
+            const alreadyOnServer = fastMatched || (
+              hash
+                ? publishedHashes.has(hash)
+                : publishedRelSize.get(relativePath) === file.size
+            );
+
+            if (alreadyOnServer) {
+              if (state) state.status = "skipped";
+              this.stats.skipped += 1;
+              this._logFeed(relativePath, "Verified existing", "Already published in gallery");
+              this._emitState();
+              continue;
+            }
+
+            const opt = await this._maybeOptimizeJpeg(file);
+            const fd = new FormData();
+            fd.append("file", opt.uploadBlob, name);
+            fd.append("relative_path", relativePath);
+            fd.append("source", "folder_sync");
+            if (this.folderName) {
+              fd.append("folder_hint", this.folderName);
+            }
+
+            const upRes = await fetch("/api/events/" + this.eventId + "/photos", {
+              method: "POST",
+              body: fd,
+            });
+            const upData = await upRes.json();
+            if (!upRes.ok || !upData.verified) {
+              throw new Error(upData.error || "Server verification failed");
+            }
+
+            if (state) state.status = "verified";
+            if (opt.resized) {
+              fastCache[relativePath] = fileSig;
+              fastCacheDirty = true;
+            }
+            if (upData.duplicate) {
+              this.stats.skipped += 1;
+              this._logFeed(relativePath, "Verified duplicate", "Already published on server");
+            } else {
+              this.stats.uploaded += 1;
+              uploadedInPass += 1;
+              this._logFeed(
+                relativePath,
+                opt.resized ? "Published HD & verified" : "Published & verified",
+                "Live in guest gallery"
+              );
+            }
+            if (hash) publishedHashes.add(hash);
+            publishedRelPaths.add(relativePath);
+          } catch (err) {
+            if (state) state.status = "error";
+            this.stats.errors += 1;
+            this._logFeed(relativePath, "Error", err.message || "Upload failed");
+          }
+          this._emitState();
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => uploadWorker()));
+      if (fastCacheDirty) this._saveFastCache(fastCache);
+
+      if (uploadedInPass > 0 && typeof this.cb.onPhotosPublished === "function") {
+        this.cb.onPhotosPublished(uploadedInPass);
+      }
+    }
+
     async uploadFallbackFiles(fileList) {
       if (!this.eventId || !fileList || !fileList.length) return;
       const candidates = Array.from(fileList).filter((f) => isCandidateJpeg(f.name));
       if (!candidates.length) {
         throw new Error("No JPG/JPEG files found in the selected folder.");
       }
-      const manifest = await this._fetchServerManifest();
-      const publishedHashes = new Set();
-      const publishedRelSize = new Map();
-      for (const p of manifest.published || []) {
-        if (p.file_hash) publishedHashes.add(p.file_hash);
-        if (p.relative_path) {
-          publishedRelSize.set(p.relative_path, Number(p.file_size || 0));
-        }
-      }
-      let uploaded = 0;
-
-      for (const file of candidates) {
-        const rel = file.webkitRelativePath || file.name;
-        const hash = await sha256Hex(file);
-        const alreadyOnServer = hash
-          ? publishedHashes.has(hash)
-          : publishedRelSize.get(rel) === file.size;
-        if (alreadyOnServer) {
-          this.stats.skipped += 1;
-          this._logFeed(rel, "Verified existing", "Already published in gallery");
-          continue;
-        }
-        const fd = new FormData();
-        fd.append("file", file, file.name);
-        fd.append("relative_path", rel);
-        fd.append("source", "folder_sync");
-        const res = await fetch("/api/events/" + this.eventId + "/photos", {
-          method: "POST",
-          body: fd,
-        });
-        const data = await res.json();
-        if (res.ok && data.verified) {
-          this.stats.uploaded += 1;
-          uploaded += 1;
-          if (hash) publishedHashes.add(hash);
-          this._logFeed(rel, "Published & verified", "Folder import complete");
-        } else {
-          this.stats.errors += 1;
-          this._logFeed(rel, "Error", data.error || "Upload failed");
-        }
-        this._emitState();
-      }
-      if (uploaded > 0 && typeof this.cb.onPhotosPublished === "function") {
-        this.cb.onPhotosPublished(uploaded);
-      }
+      await this._uploadBatch(
+        candidates.map((file) => ({
+          relativePath: file.webkitRelativePath || file.name,
+          name: file.name,
+          file,
+          state: null,
+        })),
+        false
+      );
     }
   }
 

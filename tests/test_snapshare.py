@@ -1130,3 +1130,133 @@ def test_bulk_photo_actions_and_upgraded_ui_templates(tmp_path: Path):
     remaining = c.get(f"/api/events/{ev['id']}").get_json()["photos"]
     assert [p["id"] for p in remaining] == [p2]
 
+
+def test_s3_storage_backend_presigned_and_local_fallback(tmp_path: Path):
+    import snapshare.app as app_mod
+    from snapshare.storage import LocalStorage, S3Storage
+
+    class FakeResp:
+        def __init__(self, status_code: int, content: bytes = b"", text: str = "") -> None:
+            self.status_code = status_code
+            self.content = content
+            self.text = text
+
+    class FakeHttpSession:
+        def __init__(self) -> None:
+            self.objects: dict[str, bytes] = {}
+            self.last_headers: dict[str, str] = {}
+
+        def request(self, method: str, url: str, headers=None, data=None, timeout=45):
+            self.last_headers = dict(headers or {})
+            assert self.last_headers.get("Authorization", "").startswith("AWS4-HMAC-SHA256 ")
+            path = url.split("https://snapshare-bucket-test.t3.storageapi.dev", 1)[1]
+            if method == "HEAD" and path == "/":
+                return FakeResp(200)
+            if method == "PUT":
+                self.objects[path] = data or b""
+                return FakeResp(200)
+            if method == "HEAD":
+                return FakeResp(200 if path in self.objects else 404)
+            if method == "GET":
+                if path in self.objects:
+                    return FakeResp(200, content=self.objects[path])
+                return FakeResp(404)
+            if method == "DELETE":
+                self.objects.pop(path, None)
+                return FakeResp(204)
+            return FakeResp(405)
+
+    local_media = tmp_path / "local_media"
+    local_store = LocalStorage(local_media)
+    local_store.put_bytes("branding/old_logo.png", b"legacy-png", "image/png")
+
+    fake_http = FakeHttpSession()
+    s3 = S3Storage(
+        endpoint_url="https://t3.storageapi.dev",
+        bucket="snapshare-bucket-test",
+        access_key_id="ak_test",
+        secret_access_key="sk_test",
+        region="auto",
+        presigned_redirects=True,
+        fallback_local=local_store,
+        http_session=fake_http,
+    )
+
+    assert s3.status()["ok"] is True
+    assert s3.status()["backend"] == "s3"
+
+    # Legacy fallback object resolves cleanly
+    assert s3.exists("branding/old_logo.png") is True
+    assert s3.get_bytes("branding/old_logo.png") == b"legacy-png"
+
+    # New upload lands in S3 bucket with SigV4 auth and serves presigned 302 redirect
+    jpg = _make_jpeg_bytes(400, 300, (40, 120, 90))
+    s3.put_bytes("thumbs/1/sample.jpg", jpg, "image/jpeg")
+    assert s3.exists("thumbs/1/sample.jpg") is True
+    assert s3.get_bytes("thumbs/1/sample.jpg") == jpg
+
+    flask_app = app_mod.create_app(
+        {
+            "INSTANCE_DIR": tmp_path / "inst_s3",
+            "MEDIA_DIR": local_media,
+            "FACE_MODELS_DIR": tmp_path / "no_models",
+            "S3_ENDPOINT": "https://t3.storageapi.dev",
+            "S3_BUCKET": "snapshare-bucket-test",
+            "S3_ACCESS_KEY_ID": "ak_test",
+            "S3_SECRET_ACCESS_KEY": "sk_test",
+        }
+    )
+    flask_app.extensions["snapshare_storage"] = s3
+    c = flask_app.test_client()
+    assert c.get("/api/health").get_json()["media_storage"]["backend"] == "s3"
+
+    with flask_app.test_request_context("/"):
+        redir = s3.send_media("thumbs/1/sample.jpg", "image/jpeg", download=True, download_name="shot.jpg")
+        assert redir is not None and redir.status_code == 302
+        assert "snapshare-bucket-test.t3.storageapi.dev/thumbs/1/sample.jpg" in redir.location
+        assert "X-Amz-Signature=" in redir.location
+        assert "shot.jpg" in redir.location
+
+    s3.delete("thumbs/1/sample.jpg")
+    assert s3.exists("thumbs/1/sample.jpg") is False
+
+
+def test_async_face_indexing_publishes_fast_and_indexes_in_background(tmp_path: Path):
+    import snapshare.app as app_mod
+
+    app = app_mod.create_app(
+        {
+            "INSTANCE_DIR": tmp_path / "inst_async",
+            "MEDIA_DIR": tmp_path / "media_async",
+            "FACE_MODELS_DIR": Path(__file__).resolve().parent.parent / "models",
+            "ASYNC_FACE_INDEXING": "1",
+        }
+    )
+    executor = app.extensions.get("snapshare_face_executor")
+    assert executor is not None
+
+    c = app.test_client()
+    login_res = c.post(
+        "/login",
+        data={"email": "studio@snapshare.local", "password": "snapshare-studio"},
+        follow_redirects=False,
+    )
+    assert login_res.status_code in (302, 200)
+
+    ev = c.post("/api/events", json={"title": "Async Index Event"}).get_json()["event"]
+    jpg = _make_jpeg_bytes(480, 360, (120, 85, 65))
+    up_res = c.post(
+        f"/api/events/{ev['id']}/photos",
+        data={"file": (io.BytesIO(jpg), "async_shot.jpg")},
+        content_type="multipart/form-data",
+    )
+    assert up_res.status_code == 201
+    photo_id = up_res.get_json()["photo"]["id"]
+
+    # Drain background worker and confirm face_indexed flips cleanly to True
+    executor.shutdown(wait=True)
+    detail = c.get(f"/api/events/{ev['id']}").get_json()
+    matched = [p for p in detail["photos"] if p["id"] == photo_id]
+    assert len(matched) == 1
+    assert matched[0]["face_indexed"] is True
+

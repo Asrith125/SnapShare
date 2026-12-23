@@ -724,6 +724,7 @@ def api_upload_event_photos(event_id: int):
     if folder_hint and folder_hint != event["folder_hint"]:
         db.execute("UPDATE events SET folder_hint = ? WHERE id = ?", (folder_hint, event_id))
 
+    face_executor = current_app.extensions.get("snapshare_face_executor")
     uploaded_results = []
     errors = []
 
@@ -746,6 +747,7 @@ def api_upload_event_photos(event_id: int):
                 relative_path=rel_path,
                 source=source,
                 storage=media_storage,
+                face_executor=face_executor,
             )
             uploaded_results.append(
                 {
@@ -795,7 +797,11 @@ def api_reindex_event_faces(event_id: int):
     total_faces = 0
     for photo in photos:
         try:
-            raw_bytes = storage.get_bytes(photo["original_path"])
+            raw_bytes = (
+                storage.get_bytes(photo["preview_path"])
+                if photo.get("preview_path")
+                else None
+            ) or storage.get_bytes(photo["original_path"])
             if raw_bytes:
                 total_faces += index_photo_faces(db, face_engine, photo, raw_bytes)
         except Exception:

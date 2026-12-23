@@ -597,7 +597,9 @@
       const ms = d.media_storage || {};
       const authInfo = d.auth || {};
       const storageDetail =
-        ms.backend === "supabase"
+        ms.backend === "s3"
+          ? `S3 bucket <code>${esc(ms.bucket || "")}</code> (${esc(ms.region || "auto")})`
+          : ms.backend === "supabase"
           ? `Supabase bucket <code>${esc(ms.bucket || "")}</code>`
           : `<code>${esc(ms.path || "")}</code> (${ms.free_mb || 0} MB free)`;
       box.innerHTML = `

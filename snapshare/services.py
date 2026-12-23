@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import Executor
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -244,6 +246,20 @@ def index_photo_faces(
     return len(detected)
 
 
+def _run_face_index_safe(
+    db: Database,
+    face_engine: FaceEngine,
+    photo_row: dict[str, Any],
+    image_bytes: bytes,
+) -> None:
+    try:
+        index_photo_faces(db, face_engine, photo_row, image_bytes)
+    except Exception:  # pragma: no cover - background worker guard
+        logging.getLogger(__name__).exception(
+            "Background face indexing failed for photo %s", photo_row.get("id")
+        )
+
+
 def ingest_event_photo(
     db: Database,
     config: AppConfig,
@@ -254,6 +270,7 @@ def ingest_event_photo(
     relative_path: str,
     source: str = "manual_import",
     storage: StorageBackend | None = None,
+    face_executor: Executor | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Validate, store, publish, and face-index an event JPEG photo.
 
@@ -326,7 +343,12 @@ def ingest_event_photo(
 
     photo_row = db.query_one("SELECT * FROM photos WHERE id = ?", (photo_id,))
     assert photo_row is not None
-    index_photo_faces(db, face_engine, photo_row, raw_bytes)
+    face_input = processed.preview_bytes or raw_bytes
+    if face_executor is not None and face_engine.status()["available"]:
+        snapshot = dict(photo_row)
+        face_executor.submit(_run_face_index_safe, db, face_engine, snapshot, face_input)
+        return snapshot, False
+    index_photo_faces(db, face_engine, photo_row, face_input)
     refreshed = db.query_one("SELECT * FROM photos WHERE id = ?", (photo_id,))
     assert refreshed is not None
     return refreshed, False
