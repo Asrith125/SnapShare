@@ -67,6 +67,10 @@ def init_schema(db: Database, config: AppConfig) -> None:
             closed_at TEXT NOT NULL DEFAULT ''
         )
         """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_events_owner_id
+        ON events (owner_id)
+        """,
         f"""
         CREATE TABLE IF NOT EXISTS photos (
             id {pk},
@@ -97,6 +101,10 @@ def init_schema(db: Database, config: AppConfig) -> None:
         CREATE INDEX IF NOT EXISTS idx_photos_event_id
         ON photos (event_id, id)
         """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_photos_portfolio
+        ON photos (in_portfolio, status)
+        """,
         f"""
         CREATE TABLE IF NOT EXISTS photo_faces (
             id {pk},
@@ -111,6 +119,10 @@ def init_schema(db: Database, config: AppConfig) -> None:
         """
         CREATE INDEX IF NOT EXISTS idx_photo_faces_event_id
         ON photo_faces (event_id)
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_photo_faces_photo_id
+        ON photo_faces (photo_id)
         """,
         f"""
         CREATE TABLE IF NOT EXISTS bookings (
@@ -128,6 +140,10 @@ def init_schema(db: Database, config: AppConfig) -> None:
             notes TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_bookings_linked_event_id
+        ON bookings (linked_event_id)
         """,
         f"""
         CREATE TABLE IF NOT EXISTS quotes (
@@ -163,6 +179,14 @@ def init_schema(db: Database, config: AppConfig) -> None:
             notes TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_payments_quote_id
+        ON payments (quote_id)
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_payments_booking_id
+        ON payments (booking_id)
         """,
         f"""
         CREATE TABLE IF NOT EXISTS team_members (
@@ -206,6 +230,10 @@ def init_schema(db: Database, config: AppConfig) -> None:
             updated_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_album_selections_event_id
+        ON album_selections (event_id)
+        """,
         f"""
         CREATE TABLE IF NOT EXISTS reviews (
             id {pk},
@@ -218,7 +246,28 @@ def init_schema(db: Database, config: AppConfig) -> None:
             created_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_reviews_event_id
+        ON reviews (event_id)
+        """,
     ]
+    if db.backend == "postgresql":
+        for tbl in (
+            "users",
+            "studio_settings",
+            "events",
+            "photos",
+            "photo_faces",
+            "bookings",
+            "quotes",
+            "payments",
+            "team_members",
+            "enquiries",
+            "album_selections",
+            "reviews",
+        ):
+            statements.append(f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY")
+            statements.append(f"REVOKE ALL ON TABLE public.{tbl} FROM anon, authenticated")
     db.executescript(statements)
 
     now = utc_now_iso()
